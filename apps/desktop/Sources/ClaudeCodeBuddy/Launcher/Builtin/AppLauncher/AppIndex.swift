@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 
 /// App 内存索引（C4 契约）。
@@ -131,10 +132,17 @@ enum AppIndexScanner {
         let path = url.path
         guard !seen.contains(path) else { return }
         seen.insert(path)
+        result.append(makeEntry(for: url))
+    }
+
+    /// 从任意 .app 目录 URL 构建索引条目（internal seam，条目级测试经 @testable 直驱 fixture）。
+    /// 不 throw；降级安全：任何来源失败 aliases 至少含 nameLower（AppEntry init 保证）。
+    /// addEntry 内部复用（行为同义）。
+    static func makeEntry(for url: URL) -> AppEntry {
         // 显示名 = 文件名去 .app（中文 app 即中文名，用户可辨识）
         let name = url.deletingPathExtension().lastPathComponent
-        // 匹配别名 = Info.plist 英文名 + bundle id 成分 + 本地化中文名 + 拼音别名
-        let rawAliases = bundleAliases(for: url) + localizedChineseNames(for: url)
+        // 匹配别名 = Info.plist 英文名 + bundle id 成分 + 本地化额外别名（MDItem/lproj 两路）+ 拼音别名
+        let rawAliases = bundleAliases(for: url) + localizedExtraAliases(for: url)
         var aliases = rawAliases
         // 对所有含 CJK 的原始名（文件名 + bundle 别名 + 本地化名）生成拼音别名
         var seenPinyin = Set<String>()
@@ -143,7 +151,7 @@ enum AppIndexScanner {
                 aliases.append(py)
             }
         }
-        result.append(AppEntry(url: url, name: name, aliases: aliases))
+        return AppEntry(url: url, name: name, aliases: aliases)
     }
 
     /// 从 .app/Contents/Info.plist 提取英文匹配别名。
@@ -167,10 +175,17 @@ enum AppIndexScanner {
         return aliases
     }
 
+    /// zh lproj 探测列表（7 值闭集）：连字符变体（zh-Hans 等）+ 下划线变体（zh_CN 等）。
+    /// 系统 app（Calendar 等）磁盘目录实测用下划线（zh_CN.lproj）；第三方 app 两种都有。
+    private static let chineseLprojVariants = [
+        "zh-Hans", "zh-Hant", "zh-HK", "zh-TW", "zh_CN", "zh_TW", "zh_HK",
+    ]
+
     /// 从 zh-Hans.lproj/InfoPlist.strings 等本地化资源读取中文名（如 WeChat.app → "微信"）。
     /// 解决 app 文件名和 Info.plist 为英文但系统本地化资源含中文名的情况。
+    /// 首个非空 lproj 即返回（既有语义不变）。
     private static func localizedChineseNames(for url: URL) -> [String] {
-        for lproj in ["zh-Hans", "zh-Hant", "zh-HK", "zh-TW"] {
+        for lproj in chineseLprojVariants {
             let stringsURL = url.appendingPathComponent("Contents/Resources/\(lproj).lproj/InfoPlist.strings")
             guard let dict = NSDictionary(contentsOf: stringsURL) else { continue }
             var result: [String] = []
@@ -180,6 +195,39 @@ enum AppIndexScanner {
             if !result.isEmpty { return result }
         }
         return []
+    }
+
+    /// 本地化额外别名（internal seam）：MDItem 主路 + lproj 辅路两路合并、去重、去文件名。
+    ///
+    /// ① MDItem 主路（修系统 app）：Spotlight `kMDItemDisplayName` 返回系统本地化显示名
+    ///    （Calendar→日历）。系统 app（sealed system volume）的 zh_CN.lproj 目录为空，
+    ///    任何基于 bundle 文件读取的方案都拿不到本地化名，MDItem 是唯一有效来源。
+    /// ② lproj 辅路（修第三方 app，不依赖 Spotlight 索引状态）：`localizedChineseNames(for:)`。
+    ///
+    /// invariant：元素非空、大小写不敏感去重、不含 url 文件名自身（case-insensitive）；
+    /// 两路均无命中 → []；不 throw；Spotlight 未索引/读取失败 → 该来源静默跳过。
+    static func localizedExtraAliases(for url: URL) -> [String] {
+        let displayName = url.deletingPathExtension().lastPathComponent.lowercased()
+        var result: [String] = []
+
+        func append(_ raw: String?) {
+            guard let value = raw, !value.isEmpty else { return }
+            let lower = value.lowercased()
+            if lower == displayName || lower == displayName + ".app" { return }
+            if result.contains(where: { $0.lowercased() == lower }) { return }
+            result.append(value)
+        }
+
+        append(mdItemDisplayName(for: url))
+        localizedChineseNames(for: url).forEach { append($0) }
+        return result
+    }
+
+    /// Spotlight 元数据的本地化显示名（如 Calendar.app → "日历"）。
+    /// 未索引 / 属性缺失 → nil（静默降级，不打日志噪音）。
+    private static func mdItemDisplayName(for url: URL) -> String? {
+        guard let item = MDItemCreateWithURL(kCFAllocatorDefault, url as CFURL) else { return nil }
+        return MDItemCopyAttribute(item, kMDItemDisplayName) as? String
     }
 
     /// 为含 CJK 字符的 app 显示名生成拼音别名（如 "微信" → ["weixin", "wx"]）。

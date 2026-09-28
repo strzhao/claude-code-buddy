@@ -27,7 +27,9 @@
 
 - [2026-06-28] Launcher 日志注入全覆盖 + debug route CLI：5 条 BuddyLogger 注入原则 + 50+ 注入点零逻辑修改 + QueryHandler 自建链路绕过 isSubmitting 卫兵实现端到端 AI 路由调试 | tags: launcher, logging, buddylogger, instrumentation, subsystem, debug-route, cli | → patterns/2026-06-28-launcher-log-instrumentation-blitz.md
 
-## Patterns (121)
+## Patterns (122)
+
+- [2026-09-28] macOS 系统 app 中文名索引唯一实测有效公开通路 = MDItemCopyAttribute(kMDItemDisplayName)（SSV 下 lproj 目录存在但空：displayName(atPath:)/localizedNameKey/Bundle.localizedString 实测全返回英文、preferredLocalizations 判 en；MDItem 全对且未本地化安全回退原名、文件名≠本地化名也覆盖）；探索报告的修复方案须运行时 probe 后才进设计（三方案全灭实证）；验收谓词 observe 字段必须与 CLI JSON 序列化逐字段核对（debug candidates 原五字段无路径，「候选含 Calendar.app」必假红 → additive 补 id + key 集合向后兼容断言）；全量回归失败先 stash 干净 HEAD 复现归因再判定（快照漂移+日志环境为既有失败；重负载机 test-launcher 可被饿死 7h，用 test-only 定向） | tags: macos, appindex, mditem, spotlight, displayname, ssv, localization, probe-first, verify-before-assume, cli-json-contract, acceptance-binding, snapshot-drift, stash-attribution, launcher | → patterns/2026-09-28-mditem-localized-app-name-probe-first.md
 
 - [2026-09-21] 验收 e2e 三假源：build 检查只验存在性吃到陈旧 bundle（重打 + mtime 验新鲜）/ `buddy launcher run --input` 是裸 query 而 JSON 提取契约属 `buddy run`（混用→整串当 filter 词，报错带原始 JSON 即诊断线索）/ bash 全角紧邻 `$VAR` 第三次实战（`)` 与 `，` 两处，`${VAR}` 防御） | tags: e2e, stale-bundle, buddy-cli, input-contract, bash-fullwidth, qa | → patterns/2026-09-21-e2e-stale-bundle-buddy-run-input-contract-fullwidth-var.md
 

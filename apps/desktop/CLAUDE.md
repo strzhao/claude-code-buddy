@@ -119,6 +119,7 @@ Alfred 式 AI 启动器：Ctrl+Space 召唤浮窗 + AI 路由 + CLI 插件。**�
 **AppLauncherPlugin**（首个内置插件，`priority=0`）：
 - 三个扫描目录：`/Applications`、`/System/Applications`、`~/Applications`
 - 多别名索引（`AppEntry.aliases`）：索引 `CFBundleDisplayName/CFBundleName/CFBundleIdentifier 成分`，解决「微信」搜 `wechat`、「哔哩哔哩」搜 `bilibili` 搜不到的问题
+- 本地化中文名索引（2026-09-28）：`AppIndexScanner.localizedExtraAliases` 两路并集追加进别名——① MDItem 主路 `MDItemCopyAttribute(kMDItemDisplayName)`（系统 app 的 zh_CN.lproj 为空目录，唯一有效中文来源：Calendar→日历）；② zh lproj/InfoPlist.strings 辅路（探测列表 = 连字符 `zh-Hans/zh-Hant/zh-HK/zh-TW` + 下划线 `zh_CN/zh_TW/zh_HK` 共 7 变体闭集）。含 CJK 别名自动生成拼音（日历→rili/rl）；Spotlight 未索引/读取失败静默降级（条目照常构建）。注意：`displayName(atPath:)`/`localizedNameKey`/`Bundle.localizedString` 对系统 app 实测均返回英文，勿用
 - `AppMatcher` 打分：前缀(1000) > 词首连续(500) > 子序列(100)，同分按 name 字典序稳定排序
 - `AppIndex` TTL=60s 后台重扫，冷启动 fire-and-forget 不阻塞 UI
 
@@ -366,7 +367,7 @@ buddy log show --subsystem plugin                  # 看插件子系统日志
 **实现**：CLI 通过 socket 让 app 进程调 `BuiltinPluginRegistry`（**直驱，不经 LauncherManager**），由 `QueryHandler.handle`（async）处理 `launcher_debug_*` action。
 
 **响应契约**：
-- `candidates` → `{status:"ok", data:{query, count, candidates:[{pluginId, title, subtitle, score}]}}`
+- `candidates` → `{status:"ok", data:{query, count, candidates:[{id, pluginId, title, subtitle, score, source}]}}`
 - `perform` → `{status:"ok", data:{pluginId, performed:true, copied?}}`（`copied` 仅当 perform 后 pasteboard 非空才返回）
 - `registry` → `{status:"ok", data:{plugins:[{id, priority, sectionTitle, summary, enabled}]}}`（priority 降序；C2/C3 含 summary + enabled）
 - `route` → `{status:"ok", data:{query, decision, candidates:[{name, score, mode}], outputText, durationMs, routeMethod, extractedQuery?}}`（端到端 AI 路由调试；绕过 LauncherManager.submit 的 isSubmitting 卫兵，在 handler 上下文直接调 ProviderFactory + LauncherRouter.debugRoute + PromptExecutor。**debugRoute 镜像 submit 分支**：含 tool 候选→`selectWithTools`（`routeMethod:"selectWithTools"` + `extractedQuery` 回传 LLM 从 tool_call 提取的参数）/ 全 prompt 候选→`pickWithAI`（`routeMethod:"pickWithAI"`）/ 空候选→`directChat`。修复 e2a65ca 后 debug route 仍走旧 pickWithAI 的缺口，使 tool-use 路径在 cli 下可验证）
@@ -441,7 +442,7 @@ UI：`AgentEvent.image(Data)` → `NSImage(data:)` → 居中白底 200pt 卡片
 
 **AI 流对齐**（D8，修 2026-07-01 已知限制）：① 单字 keyword 档位排除（UI 通道）；② `effectiveTriggerKeywords`（长度 ≥2）统一过滤——`synthesizeToolDescription` 触发词段 + `selectWithTools`/`aiSelect` 路由 system prompt 的 keywords 拼接两处共用（AI 流锚点通道），单字「码」不再进任何 LLM 上下文；③ `narrowCandidatesScored` 内核换统一量纲（debug route 分数与 UI 一致）；④ `stripKeywordPrefix` 不动。
 
-**debug CLI**（C-DEBUG-CLI）：`buddy launcher debug candidates <query>`（位置参数）输出统一混排列表，信封 `{status,data:{query,count,candidates[]}}`，元素含 `pluginId/title/subtitle/score/source`（source ∈ {app,builtin,builtin-plugin,plugin} 四值闭集：app-launcher 条目=app、其余内置条目=builtin、内置插件聚合行（`builtin:` id 前缀）=builtin-plugin、社区插件行（`plugin:` id 前缀）=plugin），全局 score 降序。
+**debug CLI**（C-DEBUG-CLI）：`buddy launcher debug candidates <query>`（位置参数）输出统一混排列表，信封 `{status,data:{query,count,candidates[]}}`，元素含 `id/pluginId/title/subtitle/score/source`（id = LauncherAction.id，app 行 = .app 绝对路径；source ∈ {app,builtin,builtin-plugin,plugin} 四值闭集：app-launcher 条目=app、其余内置条目=builtin、内置插件聚合行（`builtin:` id 前缀）=builtin-plugin、社区插件行（`plugin:` id 前缀）=plugin），全局 score 降序。
 
 
 

@@ -334,8 +334,9 @@ final class QueryHandler {
 
     /// D9：debug candidates → LauncherManager.unifiedCandidates(for:)（统一混排，UI 与 CLI 共用）
     /// → {query, count, candidates[]}。
-    /// 契约 C-DEBUG-CLI：单一数组，元素含 pluginId/title/subtitle/score/source
-    /// （source ∈ {app, builtin, builtin-plugin, plugin} 四值闭集），全局按 score 降序。
+    /// 契约 C-DEBUG-CLI：单一数组，元素含 id/pluginId/title/subtitle/score/source
+    /// （id = LauncherAction.id，app 行 = .app 绝对路径；source ∈ {app, builtin, builtin-plugin, plugin}
+    /// 四值闭集），全局按 score 降序。
     @MainActor
     private func handleLauncherDebugCandidates(query: [String: Any]) async -> Data {
         guard let q = query["query"] as? String, !q.isEmpty else {
@@ -347,6 +348,7 @@ final class QueryHandler {
         let acts = await manager.unifiedCandidates(for: q, externalRegistry: resolvedRegistry())
         let candidates: [[String: Any]] = acts.map { action in
             [
+                "id": action.id,
                 "pluginId": action.pluginId,
                 "title": action.title,
                 "subtitle": action.subtitle ?? "",

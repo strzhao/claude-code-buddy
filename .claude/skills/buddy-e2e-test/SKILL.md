@@ -1,6 +1,6 @@
 ---
 name: buddy-e2e-test
-description: "手动 E2E 测试 Claude Code Buddy app。仅限用户显式调用（/buddy-e2e-test），不要自动触发——执行成本高（构建+启动+全量场景约 5 分钟）。"
+description: "手动 E2E 测试 buddy app（构建+全场景约 5 分钟，显式调用）"
 user-invocable: true
 ---
 

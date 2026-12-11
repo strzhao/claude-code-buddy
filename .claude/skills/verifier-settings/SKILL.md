@@ -1,6 +1,6 @@
 ---
 name: verifier-settings
-description: Build, launch, and DRIVE the Claude Code Buddy macOS settings window — open it, switch panels (general/about/hotkey/plugins/snip), and capture screenshots + frame geometry as verification evidence. Use when verifying changes to the settings/plugins/snip UI, the NSSplitView layout, or any settings-window-sizing change. Bypasses the LSUIElement osascript-click-doesn't-route limitation via the `buddy launcher debug` CLI.
+description: "验证 buddy 设置窗改动（截图+frame 几何取证）"
 ---
 
 # verifier-settings — drive the settings window

@@ -1,6 +1,6 @@
 ---
 name: release-tag-automation
-description: Automate the full release pipeline for claude-code-buddy — bump version, create tag, push, poll GitHub Actions CI/CD, and brew upgrade. Use when the user says "发布新版本", "release", "打 tag", "发布", "升级版本", or wants to ship a new version of the app.
+description: "buddy 发版流水线：bump/tag/push/CI/brew 升级"
 ---
 
 # Release Tag Automation

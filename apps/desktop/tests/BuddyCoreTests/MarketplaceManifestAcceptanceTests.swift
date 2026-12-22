@@ -162,8 +162,8 @@ final class MarketplaceManifestAcceptanceTests: XCTestCase {
 
         XCTAssertEqual(manifest.schemaVersion, 1)
         XCTAssertEqual(manifest.name, "buddy-official")
-        // hello/qr/qzh/snip 四个官方插件均在 seed（snip 随片段插件加入；qzh 随 monorepo 迁移）
-        XCTAssertEqual(manifest.plugins.count, 4)
+        // hello/qr/qzh/snip 等官方插件均在 seed；不硬编码总数，避免官方插件新增后测试失败
+        XCTAssertGreaterThanOrEqual(manifest.plugins.count, 4)
 
         let hello = manifest.plugins.first { $0.name == "hello" }
         XCTAssertNotNil(hello)

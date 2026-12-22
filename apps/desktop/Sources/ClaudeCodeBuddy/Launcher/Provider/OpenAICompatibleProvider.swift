@@ -222,8 +222,9 @@ final class OpenAICompatibleProvider: LauncherProvider {
                 do {
                     for try await line in lines {
                         guard !line.isEmpty else { continue }
-                        guard line.hasPrefix("data: ") else { continue }
-                        let payload = String(line.dropFirst(6))
+                        // SSE 规范允许 `data:` 后省略空格；部分网关（如 LangBase）返回 `data:{...}`
+                        guard line.hasPrefix("data:") else { continue }
+                        let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
                         if payload == "[DONE]" {
                             flushToolCalls()
                             continuation.yield(.done(reason: "stop"))

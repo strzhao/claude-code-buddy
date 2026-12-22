@@ -7,11 +7,11 @@ on:
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
-  # release: 单 macos-14 runner 上交叉编译 arm64 + x86_64，lipo 合并 universal。
+  # release: 单 macos-15 runner 上交叉编译 arm64 + x86_64，lipo 合并 universal。
   #
   # 为什么不用 macos-13 native x86_64：
   #   GitHub Actions 已停用 macos-13 runner（2025 年中起无分配），
-  #   x86_64 只能通过 macos-14 上 --arch x86_64 交叉编译。
+  #   x86_64 只能通过 macos-15 上 --arch x86_64 交叉编译（macos-14 已于 2026-11-02 退役）。
   #
   # 为什么 bundle 放在 Contents/Resources/ 而非 .app/ 根目录：
   #   codesign 拒绝 .app/ 根目录有非标准内容（"unsealed contents present
@@ -19,7 +19,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────────
   release:
     name: Build + Release (universal)
-    runs-on: macos-14
+    runs-on: macos-15
 
     permissions:
       contents: write

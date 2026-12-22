@@ -6,7 +6,7 @@ import XCTest
 // 红队验收测试：P1 — SSE 行级 parser（OpenAICompatibleProvider.parseSSELines）
 //
 // 设计文档契约：
-//   - 跳过空行 / 非 "data: " 开头行
+//   - 跳过空行 / 非 `data:` 开头行；`data:` 后空格可选（SSE 规范，LangBase 等网关不带空格）
 //   - `data: [DONE]` → yield .done(reason: "stop") + finish
 //   - `data: {"choices":[{"delta":{"content":"..."}}]}` → yield .text(content)
 //   - delta.content 为 nil/空 → 不 yield
@@ -133,6 +133,25 @@ final class SSELineParserAcceptanceTests: XCTestCase {
         let chunks = try await collectChunks(stream)
         let texts: [String] = chunks.compactMap { if case .text(let s) = $0 { return s }; return nil }
         XCTAssertEqual(texts, ["X"], "应只 yield 有效 data: 行的内容")
+    }
+
+    // MARK: - P1-D2: `data:` 后无空格（SSE 规范允许省略空格，LangBase 网关格式）
+
+    /// LangBase 流返回 `data:{...}`（无空格）→ content 与 [DONE] 都能正常解析，不要求空格
+    func test_parseSSELines_noSpaceAfterDataColon_yieldsTextAndDone() async throws {
+        let lines = [
+            #"data:{"choices":[{"index":0,"delta":{"content":"", "role":"assistant","reasoning_content":""}}]}"#,
+            #"data:{"choices":[{"index":0,"delta":{"content":"云"}}]}"#,
+            #"data:{"choices":[{"index":0,"delta":{"content":"计算"}}]}"#,
+            "data:[DONE]"
+        ]
+        let stream = OpenAICompatibleProvider.parseSSELines(makeLineStream(lines))
+        let chunks = try await collectChunks(stream)
+        let texts: [String] = chunks.compactMap { if case .text(let s) = $0 { return s }; return nil }
+        XCTAssertEqual(texts, ["云", "计算"], "无空格的 data: 行必须正常 yield")
+        if case .done = chunks.last { /* OK */ } else {
+            XCTFail("data:[DONE] 必须 yield .done")
+        }
     }
 
     // MARK: - P1-E: 流自然结束（无 [DONE]）也要 yield .done + finish

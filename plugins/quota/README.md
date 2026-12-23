@@ -1,7 +1,7 @@
 # gcli 插件（目录 `plugins/quota/`）
 
-cc-switch 套餐限额查询（command mode 插件）。在 Launcher 输入 `gcli` / `限额` / `套餐`，
-即可看到 cc-switch 里 kimi 与智谱 GLM 各套餐的双窗用量（5h 滚动窗口 + 周窗口）
+cc-switch 与 Antigravity CLI 套餐限额查询（command mode 插件）。在 Launcher 输入 `gcli` / `限额` / `套餐`，
+即可看到 cc-switch 里 kimi、智谱 GLM 以及本机 Antigravity CLI（`agy`）各套餐的双窗用量（5h 滚动窗口 + 周窗口）
 与距离额度重置的剩余时间。
 
 ## 用法
@@ -42,6 +42,7 @@ printf '{"query":"","sessionId":"qa","cwd":"/tmp"}' | ./quota.py
 - 远端（仅支持的服务商）：
   - **kimi**（域名含 `kimi.com` / `moonshot`）：`GET {域名}/coding/v1/usages`，`Authorization: Bearer <token>`
   - **GLM**（域名含 `bigmodel` / `z.ai`）：`GET {域名}/api/monitor/usage/quota/limit`，`Authorization: <token>`（裸 token）
+  - **Antigravity CLI**（本机已初始化 `~/.gemini/antigravity-cli` 且存在 `agy`）：调用 `agy usage --json`，将 `remaining_fraction` 换算为已用百分比，展示 `Antigravity · Gemini` 与 `Antigravity · Claude/GPT` 两组双窗额度
   - 其他服务商（deepseek / packy / 官方等）自动跳过，不发起任何请求
 - 协议解析移植自 honeydo/gcli（kimi `duration==300+MINUTE` → 5h 窗、顶层 `usage` → 周窗；
   GLM `TOKENS_LIMIT|CREDIT_LIMIT` 按重置时间排序，首=5h 末=周窗）

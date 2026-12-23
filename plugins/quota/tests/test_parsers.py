@@ -646,5 +646,135 @@ class TestMainCardChannel(unittest.TestCase):
         self.assertIn("套餐限额", fake_out.getvalue())
 
 
+# ---------------------------------------------------------------------------
+# Antigravity CLI（agy usage --json）解析、发现与集成
+# ---------------------------------------------------------------------------
+
+class TestParseAgyUsage(unittest.TestCase):
+    def test_real_fixture_two_groups_used_pct_and_missing_reset(self):
+        entries = quota.parse_agy_usage(load_fixture("agy_usage.json"))
+        self.assertEqual(len(entries), 2)
+
+        g0 = entries[0]
+        self.assertEqual(g0["display_name"], "Antigravity · Gemini")
+        self.assertEqual(g0["kind"], "antigravity")
+        self.assertFalse(g0["error"])
+        # remaining 0.9813 -> used 2%, remaining 0.8538 -> used 15%
+        self.assertEqual(g0["windows"]["short"], (2, "2026-09-20T15:20:00Z"))
+        self.assertEqual(g0["windows"]["weekly"], (15, "2026-09-26T04:00:00Z"))
+
+        g1 = entries[1]
+        self.assertEqual(g1["display_name"], "Antigravity · Claude/GPT")
+        # remaining 1 -> used 0%, reset_time 缺失 -> ""（渲染层省 ↻）
+        self.assertEqual(g1["windows"]["short"], (0, ""))
+        self.assertEqual(g1["windows"]["weekly"], (14, "2026-09-26T06:00:00Z"))
+
+        # 渲染验证：无 reset_time 的 5h 窗不带 ↻，有 reset_time 的带 ↻
+        out = quota.render_report(entries, NOW_MS)
+        self.assertIn("Antigravity · Gemini", out)
+        self.assertIn("5h 2% ↻3h20m", out)
+        self.assertIn("Antigravity · Claude/GPT", out)
+        self.assertIn("5h 0% ｜ 周窗 14%", out)
+
+        card = quota.render_card(entries, NOW_MS)
+        self.assertEqual(card["entries"][1]["windows"][0],
+                         {"label": "5h", "percent": 0, "reset": ""})
+
+    def test_clamp_out_of_range_remaining_fraction(self):
+        body = {
+            "status": "SUCCESS",
+            "command": {"data": {"groups": [{
+                "name": "Gemini Models",
+                "buckets": [
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": -0.2},
+                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 1.5},
+                ],
+            }]}},
+        }
+        entries = quota.parse_agy_usage(body)
+        self.assertEqual(entries[0]["windows"]["short"][0], 100)
+        self.assertEqual(entries[0]["windows"]["weekly"][0], 0)
+
+    def test_malformed_or_error_status_returns_empty(self):
+        for bad in (
+            None, [], "x", {},
+            {"status": "ERROR", "command": {"data": {"groups": []}}},
+            {"status": "SUCCESS", "command": None},
+            {"status": "SUCCESS", "command": {"data": {"groups": "bad"}}},
+            {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "x", "buckets": []}]}}},
+        ):
+            self.assertEqual(quota.parse_agy_usage(bad), [])
+
+
+class TestAgyDiscoveryAndRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="quota-agy-test-")
+
+    def tearDown(self):
+        for root, _, files in os.walk(self.tmp, topdown=False):
+            for f in files:
+                os.remove(os.path.join(root, f))
+            os.rmdir(root)
+
+    def _setup_fake_agy_home(self):
+        os.makedirs(os.path.join(self.tmp, ".gemini", "antigravity-cli"))
+        local_bin = os.path.join(self.tmp, ".local", "bin")
+        os.makedirs(local_bin)
+        agy_path = os.path.join(local_bin, "agy")
+        with open(agy_path, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(agy_path, 0o755)
+        return agy_path
+
+    def test_find_agy_bin_requires_initialized_dir(self):
+        self.assertIsNone(quota.find_agy_bin(self.tmp))
+        agy_path = self._setup_fake_agy_home()
+        self.assertEqual(quota.find_agy_bin(self.tmp), agy_path)
+
+    def test_should_query_agy(self):
+        for q in ("", "agy", "AGY", "antigravity", "gemini", "claude", "gpt"):
+            self.assertTrue(quota.should_query_agy(q), q)
+        for q in ("kimi", "glm", "xy"):
+            self.assertFalse(quota.should_query_agy(q), q)
+
+    def test_run_agy_only_without_cc_switch_db(self):
+        self._setup_fake_agy_home()
+        env = dict(os.environ)
+        env["HOME"] = self.tmp
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(quota, "fetch_agy_usage_body",
+                               return_value=load_fixture("agy_usage.json")):
+            out, card = quota.run('{"query":"gcli"}')
+        self.assertIn("Antigravity · Gemini", out)
+        self.assertIn("Antigravity · Claude/GPT", out)
+        self.assertIsNotNone(card)
+        self.assertEqual(len(card["entries"]), 2)
+
+    def test_run_filter_gemini_only(self):
+        self._setup_fake_agy_home()
+        env = dict(os.environ)
+        env["HOME"] = self.tmp
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(quota, "fetch_agy_usage_body",
+                               return_value=load_fixture("agy_usage.json")):
+            out, card = quota.run('{"query":"gcli gemini"}')
+        self.assertIn("Antigravity · Gemini", out)
+        self.assertNotIn("Claude/GPT", out)
+        self.assertEqual(len(card["entries"]), 1)
+
+    def test_run_agy_failure_degrades_gracefully(self):
+        self._setup_fake_agy_home()
+        env = dict(os.environ)
+        env["HOME"] = self.tmp
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(quota, "fetch_agy_usage_body",
+                               side_effect=RuntimeError("timeout")):
+            out, card = quota.run('{"query":"gcli agy"}')
+        self.assertIn("Antigravity", out)
+        self.assertIn("⚠️ 暂时无法获取", out)
+        self.assertIsNotNone(card)
+        self.assertEqual(card["entries"][0]["level"], "warn")
+
+
 if __name__ == "__main__":
     unittest.main()

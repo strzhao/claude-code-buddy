@@ -1,14 +1,15 @@
 #!/usr/bin/python3
 # -*- coding: utf-8 -*-
-"""gcli（原 quota）— cc-switch 套餐限额查询（buddy Launcher command mode 插件）。
+"""gcli（原 quota）— 套餐限额查询（buddy Launcher command mode 插件）。
 
 数据流：stdin PluginInput JSON → 读 ~/.cc-switch/cc-switch.db（read-only）
-→ 域名分类（kimi / GLM）→ (kind, token) 去重 → 并发 fetch 各家 quota 端点
-→ 解析双窗（5h 滚动 / 周窗）→ stdout 文本。
+→ 域名分类（kimi / GLM）→ (kind, token) 去重 + 可选本机 Antigravity CLI（agy usage --json）
+→ 并发 fetch 各家 quota → 解析双窗（5h 滚动 / 周窗）→ stdout 文本 + BUDDY_OUTPUT_CARD。
 
 协议语义 1:1 移植自 gcli（~/workspace/honeydo/packages/gcli/src/cli.ts:548-820）：
 kimi  GET {domain}/coding/v1/usages            Authorization: Bearer <token>
 glm   GET {domain}/api/monitor/usage/quota/limit  Authorization: <token>（裸）
+agy   `agy usage --json`（remaining_fraction 转为已用百分比，与 kimi/GLM 语义对齐）
 
 纪律：
 - 恒 exit 0——所有失败走 stdout 降级文案（exit≠0 会走 pluginCrash，不可控）。
@@ -21,7 +22,9 @@ import json
 import math
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,8 +39,11 @@ QUOTA_MID = 60
 TRIGGER_WORDS = ("gcli", "限额", "套餐", "用量")
 
 REQUEST_TIMEOUT_S = 3.0   # per-request 超时（plugin timeout 15s 的内部自限）
-MAX_WORKERS = 4           # 本机典型条目数 ≤4
+AGY_TIMEOUT_S = 10.0      # agy usage --json 子进程超时（实测 2-6s，落在 15s 内）
+MAX_WORKERS = 5           # 本机典型条目数 ≤4 + agy 子进程
 MAX_BODY_BYTES = 1 << 20  # 响应体上限 1MiB
+
+AGY_SEARCH_ALIASES = ("antigravity", "agy", "gemini", "claude", "gpt")
 
 WARN_TEXT = "⚠️ 暂时无法获取"
 DEGRADE_TEXT = "📶 套餐限额：查询出现问题，请稍后再试\n"
@@ -218,6 +224,133 @@ def parse_glm_quota(body):
     return out
 
 
+def _agy_group_meta(group_name):
+    """Antigravity group.name → (展示名, 检索别名列表)。"""
+    raw = group_name.strip() if isinstance(group_name, str) else ""
+    low = raw.lower()
+    if "gemini" in low:
+        return ("Antigravity · Gemini",
+                ["Antigravity · Gemini", "antigravity", "agy", "gemini"])
+    if "claude" in low or "gpt" in low:
+        return ("Antigravity · Claude/GPT",
+                ["Antigravity · Claude/GPT", "antigravity", "agy", "claude", "gpt"])
+    label = ("Antigravity · %s" % raw) if raw else "Antigravity"
+    names = [label, "antigravity", "agy"]
+    if raw:
+        names.append(raw)
+    return (label, names)
+
+
+def parse_agy_usage(body):
+    """解析 `agy usage --json` 输出 → 条目结果列表。
+
+    - 仅 status=="SUCCESS" 时解析 command.data.groups[]；畸形/非对象 → []。
+    - remaining_fraction（剩余比例 0..1）转换为已用百分比 round((1 - rem) * 100)，
+      clamp 到 [0, 100]，与 kimi/GLM 及红黄绿阈值语义一致。
+    - 未使用窗口（如 remaining_fraction==1 缺 reset_time）reset_iso 为 ""，
+      渲染层自动省略 ↻。
+    """
+    if not isinstance(body, dict) or body.get("status") != "SUCCESS":
+        return []
+    cmd = body.get("command")
+    if not isinstance(cmd, dict):
+        return []
+    data = cmd.get("data")
+    if not isinstance(data, dict):
+        return []
+    groups = data.get("groups")
+    if not isinstance(groups, list):
+        return []
+
+    results = []
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        buckets = grp.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        wins = {}
+        for b in buckets:
+            if not isinstance(b, dict):
+                continue
+            rem = _to_num(b.get("remaining_fraction"))
+            if rem is None:
+                continue
+            used_pct = int(max(0, min(100, round((1.0 - rem) * 100.0))))
+            reset_iso = _to_reset_iso(b.get("reset_time")) or ""
+            win_kind = b.get("window")
+            bid = b.get("id")
+            win_low = win_kind.lower() if isinstance(win_kind, str) else ""
+            bid_low = bid.lower() if isinstance(bid, str) else ""
+            if win_low == "5h" or bid_low.endswith("-5h"):
+                wins["short"] = (used_pct, reset_iso)
+            elif win_low == "weekly" or bid_low.endswith("-weekly"):
+                wins["weekly"] = (used_pct, reset_iso)
+        if not wins:
+            continue
+        dname, names = _agy_group_meta(grp.get("name"))
+        results.append({
+            "display_name": dname,
+            "names": names,
+            "is_current": False,
+            "kind": "antigravity",
+            "windows": wins,
+            "error": False,
+        })
+    return results
+
+
+def find_agy_bin(home):
+    """定位本机已初始化的 Antigravity CLI（agy）可执行路径；未安装或未初始化 → None。
+
+    仅当 $HOME/.gemini/antigravity-cli 存在时视作已配置（既避免未登录机器白等超时，
+    也保证隔离 HOME 的单测/验收测试零外部副作用）。
+    """
+    if not isinstance(home, str) or not home:
+        return None
+    if not os.path.isdir(os.path.join(home, ".gemini", "antigravity-cli")):
+        return None
+    local_bin = os.path.join(home, ".local", "bin", "agy")
+    if os.path.isfile(local_bin) and os.access(local_bin, os.X_OK):
+        return local_bin
+    return shutil.which("agy")
+
+
+def should_query_agy(query):
+    """空 query 或命中任一 Antigravity 别名子串时才触发 agy 子进程查询。"""
+    q = (query or "").strip().lower()
+    if not q:
+        return True
+    return any(q in alias for alias in AGY_SEARCH_ALIASES)
+
+
+def fetch_agy_usage_body(agy_bin):
+    """调用 `agy usage --json`（无 tty、关 stdin）并解析 JSON 输出。"""
+    proc = subprocess.run(
+        [agy_bin, "usage", "--json"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=AGY_TIMEOUT_S,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("agy exited %d" % proc.returncode)
+    raw = proc.stdout[:MAX_BODY_BYTES]
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+def _agy_error_entry():
+    return {
+        "display_name": "Antigravity",
+        "names": ["Antigravity"] + list(AGY_SEARCH_ALIASES),
+        "is_current": False,
+        "kind": "antigravity",
+        "windows": {},
+        "error": True,
+    }
+
+
 def format_reset(reset_iso, now_ms):
     """重置时刻 → 相对时长（3h20m / 2d4h）；<1m（已重置/将重置）或解析失败 → None。"""
     if not isinstance(reset_iso, str) or reset_iso == "":
@@ -339,27 +472,48 @@ def windows_for(kind, body):
     return parse_glm_quota(body)
 
 
-def fetch_all(targets):
-    """并发 fetch（ThreadPoolExecutor，per-request 3s）；单条目失败 → error 标记降级。"""
+def fetch_all(targets, agy_bin=None):
+    """并发 fetch（ThreadPoolExecutor）：HTTP 请求与可选 agy 子进程并行执行。
 
-    def work(target):
+    单条目失败 → error 标记降级；返回 (cc_outcomes, agy_results)。
+    仅传 targets 时保持旧调用方兼容（返回 cc_outcomes 列表）；传 agy_bin 时返回
+    (cc_outcomes, agy_results) 由 run 消费。
+    """
+
+    def work_http(target):
         try:
             body = fetch_quota_body(target["url"], target["auth"])
             return {"windows": windows_for(target["kind"], body), "error": False}
         except Exception:
             return {"windows": {}, "error": True}
 
-    workers = min(MAX_WORKERS, max(1, len(targets)))
+    def work_agy(bin_path):
+        try:
+            body = fetch_agy_usage_body(bin_path)
+            parsed = parse_agy_usage(body)
+            return parsed if parsed else [_agy_error_entry()]
+        except Exception:
+            return [_agy_error_entry()]
+
+    total_jobs = len(targets) + (1 if agy_bin else 0)
+    workers = min(MAX_WORKERS, max(1, total_jobs))
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        futures = [ex.submit(work, t) for t in targets]
-        results = []
-        for f in futures:
+        http_futures = [ex.submit(work_http, t) for t in targets]
+        agy_future = ex.submit(work_agy, agy_bin) if agy_bin else None
+        outcomes = []
+        for f in http_futures:
             try:
                 r = f.result(timeout=REQUEST_TIMEOUT_S * 3)
             except Exception:
                 r = {"windows": {}, "error": True}
-            results.append(r)
-        return results
+            outcomes.append(r)
+        if agy_future is None:
+            return outcomes
+        try:
+            agy_results = agy_future.result(timeout=AGY_TIMEOUT_S + 2.0)
+        except Exception:
+            agy_results = [_agy_error_entry()]
+        return outcomes, agy_results
 
 
 def level_dot(pcts):
@@ -516,27 +670,43 @@ def run(raw_input):
 
     home = os.environ.get("HOME", "")
     db_path = os.path.join(home, ".cc-switch", "cc-switch.db") if home else ""
-    if not db_path or not os.path.isfile(db_path):
-        return ("📶 套餐限额：未找到 cc-switch 数据库（~/.cc-switch/cc-switch.db）\n"
-                "装好并使用过 cc-switch（配置过任一 kimi / GLM 条目）后再来查询。\n", None)
-    try:
-        rows = read_provider_rows(db_path)
-    except Exception:
-        return ("📶 套餐限额：cc-switch 数据库暂时读不了（可能正被占用）\n"
-                "稍后再试。\n", None)
+    agy_bin = find_agy_bin(home)
 
-    targets = collect_targets(rows)
-    if not targets:
+    db_missing = not db_path or not os.path.isfile(db_path)
+    db_error = False
+    cc_targets = []
+    if not db_missing:
+        try:
+            cc_targets = collect_targets(read_provider_rows(db_path))
+        except Exception:
+            db_error = True
+
+    # 无任何可用数据源时保留原有降级提示
+    if not cc_targets and not agy_bin:
+        if db_missing:
+            return ("📶 套餐限额：未找到 cc-switch 数据库（~/.cc-switch/cc-switch.db）\n"
+                    "装好并使用过 cc-switch（配置过任一 kimi / GLM 条目）后再来查询。\n", None)
+        if db_error:
+            return ("📶 套餐限额：cc-switch 数据库暂时读不了（可能正被占用）\n"
+                    "稍后再试。\n", None)
         return ("📶 套餐限额：cc-switch 里没有可查询的 kimi / GLM 套餐条目\n"
-                "目前仅支持 kimi（kimi.com / moonshot）与智谱 GLM"
-                "（bigmodel / z.ai）。\n", None)
+                "目前仅支持 kimi（kimi.com / moonshot）、智谱 GLM"
+                "（bigmodel / z.ai）与 Antigravity CLI（agy）。\n", None)
 
-    targets = filter_targets(targets, query)
-    if not targets:
+    filtered_cc = filter_targets(cc_targets, query)
+    want_agy = bool(agy_bin) and should_query_agy(query)
+    if not filtered_cc and not want_agy:
         return "📶 套餐限额：没有名称匹配「%s」的条目\n" % query, None
 
+    if want_agy:
+        cc_outcomes, agy_results = fetch_all(filtered_cc, agy_bin=agy_bin)
+        agy_results = filter_targets(agy_results, query)
+    else:
+        cc_outcomes = fetch_all(filtered_cc)
+        agy_results = []
+
     results = []
-    for target, outcome in zip(targets, fetch_all(targets)):
+    for target, outcome in zip(filtered_cc, cc_outcomes):
         results.append({
             "display_name": display_name(target),
             "names": target["names"],
@@ -545,6 +715,11 @@ def run(raw_input):
             "windows": outcome["windows"],
             "error": outcome["error"],
         })
+    results.extend(agy_results)
+
+    if not results:
+        return "📶 套餐限额：没有名称匹配「%s」的条目\n" % query, None
+
     return render_report(results, now_ms), render_card(results, now_ms)
 
 

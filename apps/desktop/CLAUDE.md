@@ -30,7 +30,7 @@ Sources/
 │   │   ├── EventBus.swift
 │   │   └── BuddyEvent.swift
 │   ├── Scene/          # SpriteKit 场景: BuddyScene, FoodManager, TooltipNode
-│   ├── Session/        # 会话管理: SessionManager, SessionInfo, SessionColor
+│   ├── Session/        # 会话管理: SessionManager, SessionInfo, SessionColor, TranscriptReader(transcript 增量扫描)
 │   ├── Network/        # IPC: SocketServer (Unix domain socket), HookMessage
 │   ├── Terminal/       # 终端适配: GhosttyAdapter (AppleScript 控制)
 │   ├── Launcher/       # Alfred 式 AI 启动器: LauncherManager(AsyncStream submit), LauncherWindow, LauncherInputView
@@ -69,6 +69,8 @@ Sources/
 ```
 
 **数据流**: Claude Code Hook → buddy-hook.sh → Unix Socket → SocketServer → SessionManager → EventBus → BuddyScene/CatSprite
+
+**transcript 增量扫描（C-TRANSCRIPT-INCREMENTAL，2026-12-24）**：`SessionManager` 收到 hook 消息后按全局 10 秒节流触发扫描，**单飞**（上一轮没完不起）且先 `stat`——文件没长大不读。`TranscriptReader` 用游标 `TranscriptScanCursor{offset, pending, stats}` 只消费新增字节：流式按块读 + memchr 字节预筛 `"type":"assistant"`（顶层 `type` 排在 `message` 之后，只能整行搜；无空格是 JSON.stringify 落盘约定），非 assistant 行零分配（占记录 95% 以上字节）；尾部未终止行「上报不提交」防重复计数，文件截断 / 改写归零重扫。**坑**：① `Data.append` / `subdata` 逐块拼接变长块会让分配器碎片化、释放页长期驻留（434 MB 文件驻留 492 MB 脏页），要用单块倍增缓冲 + `memmove`；② `String(format: "%d", Int)` 在 Apple 平台按 32 位截断，大数用 `%ld`。旧实现每轮整文件重读 + 逐行全量 JSON 解析且扫描可叠加，12.5 GB 记录下 7 个 utility 线程常驻、footprint 2.7 GB。测试：`make test-only FILTER='TranscriptReaderTests|TranscriptScanSchedulingTests'`。
 
 **猫咪状态机** (GKStateMachine): CatIdleState(sleep/breathe/blink/clean) → CatThinkingState(paw+sway) → CatToolUseState(random walk) → CatPermissionRequestState(alert+badge) → CatEatingState
 

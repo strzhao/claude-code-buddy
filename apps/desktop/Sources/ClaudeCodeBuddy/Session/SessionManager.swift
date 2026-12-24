@@ -32,6 +32,33 @@ class SessionManager {
     private var timeoutTimer: Timer?
     private var lastTranscriptScan: Date = .distantPast
 
+    // MARK: - Transcript Scan（C-TRANSCRIPT-INCREMENTAL）
+
+    /// 扫描串行队列：同一时刻最多一个扫描在跑
+    private let transcriptQueue = DispatchQueue(label: "com.claudebuddy.transcript-scan", qos: .utility)
+    /// 扫描在飞标志（测试 settle 用，主线程读写）
+    private(set) var transcriptScanInFlight = false
+    /// sessionId → 增量游标（完整行累计 + 未终止尾部）；会话移除时一并丢弃
+    private(set) var transcriptCursors: [String: TranscriptScanCursor] = [:]
+    /// 累计实际读取的 transcript 文件次数（测试断言「没长大不读」用）
+    private(set) var transcriptFilesRead = 0
+    /// 一轮扫描里的单个任务：会话 + 文件路径 + 进入扫描前的游标快照
+    private struct TranscriptScanJob {
+        let sessionId: String
+        let path: String
+        let cursor: TranscriptScanCursor
+    }
+    /// 单个任务的扫描产出
+    private struct TranscriptScanResult {
+        let sessionId: String
+        let stats: TranscriptStats
+        let cursor: TranscriptScanCursor
+    }
+    /// transcript 根目录（测试注入临时目录）
+    private let transcriptProjectsRoot: String
+    /// 两轮扫描的最小间隔
+    private let transcriptScanInterval: TimeInterval
+
     // MARK: - Headless Detection（C-HEADLESS-DETECT）
 
     /// seam：sessionId 注册表反查 pid。生产 = SessionRegistryPidResolver；
@@ -65,11 +92,15 @@ class SessionManager {
     init(
         scene: any SceneControlling,
         headlessResolver: (any HeadlessResolving)? = nil,
-        headlessChecker: (any HeadlessChecking)? = nil
+        headlessChecker: (any HeadlessChecking)? = nil,
+        transcriptProjectsRoot: String = TranscriptReader.defaultProjectsRoot,
+        transcriptScanInterval: TimeInterval = 10
     ) {
         self.scene = scene
         self.headlessResolver = headlessResolver ?? SessionRegistryPidResolver()
         self.headlessChecker = headlessChecker ?? ProcessArgsHeadlessChecker()
+        self.transcriptProjectsRoot = transcriptProjectsRoot
+        self.transcriptScanInterval = transcriptScanInterval
     }
 
     // MARK: - Start / Stop
@@ -233,6 +264,7 @@ class SessionManager {
                 sessions.removeValue(forKey: sessionId)
                 releaseColor(session.color)
                 pendingTerminalIds.removeValue(forKey: sessionId)
+                forgetTranscript(sessionId: sessionId)
                 scene.removeCat(sessionId: sessionId)
                 writeColorFile()
             }
@@ -367,33 +399,71 @@ class SessionManager {
         onSessionCountChanged?(scene.activeCatCount)
         onSessionsChanged?(Array(sessions.values))
 
-        // Throttled transcript scan (at most once every 10 seconds)
+        scheduleTranscriptScan()
+    }
+
+    // MARK: - Transcript Scan（C-TRANSCRIPT-INCREMENTAL）
+
+    /// 节流 + 单飞 + 增量：
+    /// - 全局最多每 `transcriptScanInterval` 秒起一轮，且上一轮没跑完就不起——
+    ///   旧实现只节流「开始」不防「重叠」，大文件一轮扫描超过 10 秒就层层叠加，
+    ///   曾把 utility 线程池整个占满；
+    /// - 每个会话先 stat：文件没长大就不读；读也只读上次游标之后新增的字节——
+    ///   旧实现每轮把所有会话的 transcript 整文件重读 + 逐行全量 JSON 解析。
+    private func scheduleTranscriptScan() {
         let now = Date()
-        if now.timeIntervalSince(lastTranscriptScan) >= 10 {
-            lastTranscriptScan = now
-            let sessionsSnapshot = sessions
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                var updated = false
-                for (id, info) in sessionsSnapshot {
-                    guard let cwd = info.cwd else { continue }
-                    let path = TranscriptReader.transcriptPath(cwd: cwd, sessionId: info.sessionId)
-                    let stats = TranscriptReader.scan(path: path)
-                    if stats.model != nil || stats.totalTokens > 0 {
-                        DispatchQueue.main.async {
-                            self?.sessions[id]?.model = stats.model
-                            self?.sessions[id]?.totalTokens = stats.totalTokens
-                        }
-                        updated = true
-                    }
-                }
-                if updated {
-                    DispatchQueue.main.async {
-                        guard let self = self else { return }
-                        self.onSessionsChanged?(Array(self.sessions.values))
-                    }
-                }
+        guard !transcriptScanInFlight,
+              now.timeIntervalSince(lastTranscriptScan) >= transcriptScanInterval else { return }
+        lastTranscriptScan = now
+
+        var jobs: [TranscriptScanJob] = []
+        for (sessionId, info) in sessions {
+            guard let cwd = info.cwd else { continue }
+            let path = TranscriptReader.transcriptPath(
+                cwd: cwd, sessionId: info.sessionId, projectsRoot: transcriptProjectsRoot)
+            guard let size = TranscriptReader.fileSize(path: path) else { continue }
+            let cursor = transcriptCursors[sessionId] ?? TranscriptScanCursor()
+            if size == cursor.consumedSize { continue }
+            jobs.append(TranscriptScanJob(sessionId: sessionId, path: path, cursor: cursor))
+        }
+        guard !jobs.isEmpty else { return }
+
+        transcriptScanInFlight = true
+        transcriptQueue.async { [weak self] in
+            var results: [TranscriptScanResult] = []
+            for job in jobs {
+                let output = TranscriptReader.scan(path: job.path, from: job.cursor)
+                results.append(TranscriptScanResult(
+                    sessionId: job.sessionId, stats: output.stats, cursor: output.cursor))
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.finishTranscriptScan(results)
             }
         }
+    }
+
+    /// 扫描落定（主线程）：会话已移除的结果丢弃；只把非空结果写回，保持旧的「空结果不覆盖」语义
+    private func finishTranscriptScan(_ results: [TranscriptScanResult]) {
+        transcriptScanInFlight = false
+        transcriptFilesRead += results.count
+        var updated = false
+        for result in results {
+            guard var info = sessions[result.sessionId] else { continue }
+            transcriptCursors[result.sessionId] = result.cursor
+            if result.stats.model != nil || result.stats.totalTokens > 0 {
+                info.model = result.stats.model
+                info.totalTokens = result.stats.totalTokens
+                sessions[result.sessionId] = info
+                updated = true
+            }
+        }
+        if updated {
+            onSessionsChanged?(Array(sessions.values))
+        }
+    }
+
+    private func forgetTranscript(sessionId: String) {
+        transcriptCursors.removeValue(forKey: sessionId)
     }
 
     // MARK: - Headless Detection Chain（C-HEADLESS-DETECT）
@@ -493,6 +563,7 @@ class SessionManager {
             // （先移除会话再回收颜色，同 C-COLOR-REUSE 精确回收前提）
             pendingTerminalIds.removeValue(forKey: sessionId)
             sessions.removeValue(forKey: sessionId)
+            forgetTranscript(sessionId: sessionId)
             releaseColor(info.color)
             scene.removeCat(sessionId: sessionId)   // 防御性 no-op
             BuddyLogger.shared.info("session classified dead (ESRCH), removed", subsystem: "session", meta: [
@@ -560,6 +631,7 @@ class SessionManager {
             if let session = sessions[sessionId] {
                 // 先移除会话再回收颜色（C-COLOR-REUSE 精确回收前提）
                 sessions.removeValue(forKey: sessionId)
+                forgetTranscript(sessionId: sessionId)
                 releaseColor(session.color)
             }
             scene.removeCat(sessionId: sessionId)

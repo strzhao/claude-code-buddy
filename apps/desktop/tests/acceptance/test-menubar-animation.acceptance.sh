@@ -2,8 +2,8 @@
 # Acceptance Test: MenuBar Animation (MenuBarAnimator)
 # Verifies that the menu bar icon animates in response to active cat states:
 #   - Zero active cats → no animation (timer suspended)
-#   - One active cat   → animation starts at ~7 FPS (0.15 s frame interval)
-#   - Multiple active  → animation speeds up (interval = max(0.04, 0.15/N))
+#   - One active cat   → animation starts at walk speed (8 FPS, 0.125 s frame interval)
+#   - 3+ active cats   → animation switches to run speed (12 FPS, 0.083 s interval; C-MENUBAR-FPS 封顶)
 #   - Return to idle   → animation stops
 #   - Rapid state switches → app never crashes
 #
@@ -116,9 +116,9 @@ fi
 
 # ── Assertion 2: Single active cat → animation starts ─────────────────────
 # Sending 'thinking' makes state = thinking (active).
-# Design spec: activeCatCount=1 → interval=0.15 s → ~7 FPS.
+# Design spec: activeCatCount=1 → walk, interval=0.125 s → 8 FPS.
 # We verify the app does not crash and continues running after the state change.
-echo "[2] One cat goes 'thinking' → animation should start (~7 FPS, 0.15 s interval)..."
+echo "[2] One cat goes 'thinking' → animation should start (walk, 8 FPS)..."
 if send_event "anim-session-1" "thinking" && kill -0 "$APP_PID" 2>/dev/null; then
     pass "thinking event sent (activeCatCount=1); app alive — animation expected active"
 else
@@ -128,16 +128,16 @@ sleep 0.3
 
 # ── Assertion 3: App remains stable while animating (1 active cat) ────────
 echo "[3] App stable while animating with 1 active cat..."
-sleep 0.5   # let the timer fire a few frames at 0.15 s/frame
+sleep 0.5   # let the timer fire a few frames at 0.125 s/frame
 if kill -0 "$APP_PID" 2>/dev/null; then
     pass "App survived multiple animation frames with 1 active cat"
 else
     fail "App crashed during single-cat animation"
 fi
 
-# ── Assertion 4: Second active cat → animation speeds up ─────────────────
-# activeCatCount=2 → interval=0.075 s → ~13 FPS.
-echo "[4] Second cat goes 'thinking' → animation should speed up (~13 FPS)..."
+# ── Assertion 4: Second active cat → still walk speed ────────────────────
+# activeCatCount=2 → walk (< runThreshold=3), interval stays 0.125 s.
+echo "[4] Second cat goes 'thinking' → animation keeps walk speed (8 FPS)..."
 if send_event "anim-session-2" "thinking" && kill -0 "$APP_PID" 2>/dev/null; then
     pass "Second thinking event sent (activeCatCount=2); app alive — faster animation expected"
 else
@@ -145,9 +145,9 @@ else
 fi
 sleep 0.3
 
-# ── Assertion 5: Four active cats → animation at cap speed (25 FPS) ───────
-# activeCatCount=4 → interval=max(0.04, 0.15/4)=max(0.04,0.0375)=0.04 s → 25 FPS cap.
-echo "[5] Four cats active → animation should reach cap speed (25 FPS, 0.04 s interval)..."
+# ── Assertion 5: Four active cats → animation at run speed (12 FPS cap) ──
+# activeCatCount=4 ≥ runThreshold → run frames, interval=0.083 s → 12 FPS (C-MENUBAR-FPS 封顶).
+echo "[5] Four cats active → animation should reach run speed (12 FPS, 0.083 s interval)..."
 ALL_SENT=true
 for i in 3 4; do
     if ! send_event "anim-session-$i" "thinking"; then
@@ -156,14 +156,14 @@ for i in 3 4; do
 done
 sleep 0.3
 if $ALL_SENT && kill -0 "$APP_PID" 2>/dev/null; then
-    pass "4 active cats registered (activeCatCount=4); app alive — capped at 25 FPS expected"
+    pass "4 active cats registered (activeCatCount=4); app alive — capped at 12 FPS expected"
 else
     fail "Failed to register 4 active cats or app crashed"
 fi
 
 # ── Assertion 6: App stable at cap animation speed ────────────────────────
 echo "[6] App stable while animating at cap speed (4 active cats)..."
-sleep 0.5   # 0.5 s / 0.04 s = ~12 frames
+sleep 0.5   # 0.5 s / 0.083 s = ~6 frames
 if kill -0 "$APP_PID" 2>/dev/null; then
     pass "App survived multiple animation frames at cap speed (4 active cats)"
 else

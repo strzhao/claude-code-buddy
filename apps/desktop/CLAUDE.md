@@ -72,6 +72,8 @@ Sources/
 
 **transcript 增量扫描（C-TRANSCRIPT-INCREMENTAL，2026-12-24）**：`SessionManager` 收到 hook 消息后按全局 10 秒节流触发扫描，**单飞**（上一轮没完不起）且先 `stat`——文件没长大不读。`TranscriptReader` 用游标 `TranscriptScanCursor{offset, pending, stats}` 只消费新增字节：流式按块读 + memchr 字节预筛 `"type":"assistant"`（顶层 `type` 排在 `message` 之后，只能整行搜；无空格是 JSON.stringify 落盘约定），非 assistant 行零分配（占记录 95% 以上字节）；尾部未终止行「上报不提交」防重复计数，文件截断 / 改写归零重扫。**坑**：① `Data.append` / `subdata` 逐块拼接变长块会让分配器碎片化、释放页长期驻留（434 MB 文件驻留 492 MB 脏页），要用单块倍增缓冲 + `memmove`；② `String(format: "%d", Int)` 在 Apple 平台按 32 位截断，大数用 `%ld`。旧实现每轮整文件重读 + 逐行全量 JSON 解析且扫描可叠加，12.5 GB 记录下 7 个 utility 线程常驻、footprint 2.7 GB。测试：`make test-only FILTER='TranscriptReaderTests|TranscriptScanSchedulingTests'`。
 
+**菜单栏动画帧率（C-MENUBAR-FPS，2026-12-24）**：每次改 `NSStatusBarButton.image`，AppKit 都会把状态项整块重新光栅化（`_cacheDisplayInRect:toBitmapImageRep`）、提交 CA 事务并经 FBSScene 发给菜单栏进程，实测每帧占主线程 8–16 ms——`MenuBarAnimator` 是本 app 最大的常驻 CPU 项（SpriteKit 猫只占主线程 ~4%）。帧率封顶两档：1–2 个活跃会话走路 8 Hz、3+ 跑步 12 Hz，**不再随会话数线性上升**（旧 `max(0.04, 0.15/N)` 在 3–4 个会话就到 20–25 Hz）；50×34 像素画在加载时预烘焙成屏幕原生分辩率位图（`bake`），每帧 1:1 拷贝，`imageScaling = .scaleNone`。实测状态项占主线程 35% → 8%，整体 25% → 15% 单核。再往下降要改动画设计（如思考时静态图标）。测试：`make test-only FILTER='MenuBarAnimatorTests'`。
+
 **猫咪状态机** (GKStateMachine): CatIdleState(sleep/breathe/blink/clean) → CatThinkingState(paw+sway) → CatToolUseState(random walk) → CatPermissionRequestState(alert+badge) → CatEatingState
 
 ## Launcher 子系统

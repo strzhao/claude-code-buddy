@@ -238,12 +238,15 @@ final class LauncherManager: ObservableObject {
     // MARK: - 统一混排候选管线（D2/D3，C-UNIFIED-SCORE）
 
     /// 统一混排候选（UI typing 期与 CLI debug candidates 共用，D9）：
-    /// 1. 插件候选：全部已启用社区插件（**不分 mode**）→ `UnifiedPluginScorer` 打分 >0 者
+    /// 1. 内置候选：registry 各插件 fan-out（无截断，含来源 priority）。
+    /// 2. 插件候选：全部已启用社区插件（**不分 mode**）→ `UnifiedPluginScorer` 打分 >0 者
     ///    → 映射 `LauncherAction`（id="plugin:<name>"，subtitle=displaySummary，iconEmoji=manifest.icon）。
-    /// 2. 内置候选：registry 各插件 fan-out（无截断，含来源 priority）。
+    ///    某个内置插件已经给出具体候选、并声明替代某个社区插件的通用行时（`replacesCommunityPluginRow`），
+    ///    那个社区插件不再出行（2026-12-25，片段即时候选与 snip 插件）。
     /// 3. 合并 → D2 排序键（score desc, 来源稳定序 desc, title 字典序）→ 截 8。
+    ///    （计算顺序是先内置后社区：第 2 步要知道哪些社区插件被替代；排列顺序不受计算顺序影响。）
     ///
-    /// 来源稳定序（D2）：内置插件按既有 priority 降序（Calculator 200/Paste 150/System 100/Screenshot 90），
+    /// 来源稳定序（D2）：内置插件按既有 priority 降序（Calculator 200/Snippets 160/Paste 150/System 100/Screenshot 90），
     /// 社区插件视为 50，app（AppLauncher 候选，priority=0）视为 0 —— 同分时内置 > 社区插件 > app。
     func unifiedCandidates(
         for query: String,
@@ -253,9 +256,24 @@ final class LauncherManager: ObservableObject {
 
         var merged: [(action: LauncherAction, sourceRank: Int)] = []
 
-        // 1. 社区插件候选（sourceRank = 50）
+        // 1. 内置候选（sourceRank = plugin priority；app = AppLauncher priority 0）
+        //    先于社区插件计算：内置插件可以用具体候选替代某个社区插件的通用插件行（见第 2 步）。
+        let registry = registryOverride ?? externalRegistry ?? BuiltinPluginRegistry.shared
+        let builtin = await registry.scoredActions(for: query)
+        // D1（C-BUILTIN-NO-DUP）：记录已有具体候选的 pluginId——这些插件不再产聚合行（零重复）
+        let pluginIdsWithCandidates = Set(builtin.map(\.action.pluginId))
+        // 已给出具体候选的内置插件所替代的社区插件名
+        let replacedCommunityPlugins = Set(registry.plugins.compactMap { plugin -> String? in
+            guard pluginIdsWithCandidates.contains(plugin.id) else { return nil }
+            return plugin.replacesCommunityPluginRow
+        })
+
+        // 2. 社区插件候选（sourceRank = 50）
         let plugins = pluginsOverride ?? ((try? PluginManager.shared.list()) ?? [])
         for manifest in plugins {
+            // 应用内候选已经覆盖了这个插件的用法：不再显示它的通用插件行，
+            // 避免同一件事出现两行、回车却走到不同流程
+            if replacedCommunityPlugins.contains(manifest.name) { continue }
             let s = UnifiedPluginScorer.score(query: query, manifest: manifest)
             guard s > 0 else { continue }
             let action = LauncherAction(
@@ -276,12 +294,6 @@ final class LauncherManager: ObservableObject {
             )
             merged.append((action: action, sourceRank: Self.communityPluginSourceRank))
         }
-
-        // 2. 内置候选（sourceRank = plugin priority；app = AppLauncher priority 0）
-        let registry = registryOverride ?? externalRegistry ?? BuiltinPluginRegistry.shared
-        let builtin = await registry.scoredActions(for: query)
-        // D1（C-BUILTIN-NO-DUP）：记录已有具体候选的 pluginId——这些插件不再产聚合行（零重复）
-        let pluginIdsWithCandidates = Set(builtin.map(\.action.pluginId))
         for pair in builtin {
             merged.append((action: pair.action, sourceRank: pair.priority))
         }

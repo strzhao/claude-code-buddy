@@ -24,6 +24,14 @@ protocol BuiltinPlugin {
     /// 空 = 不参与（等价未配置）。
     var pluginKeywords: [String] { get }
 
+    /// 本插件已经给出具体候选时，不再显示这个社区插件的通用插件行（填社区插件名；nil = 不影响）。
+    /// 用于应用内候选已经覆盖了该插件主要用法的场合：同一个人口只留一行，回车走同一套流程。
+    var replacesCommunityPluginRow: String? { get }
+
+    /// 是否作为独立条目出现在设置页「插件」的内置列表里。
+    /// 从属于某个社区插件的内置能力返回 false：它跟随那个插件的启用状态，不单独提供开关。
+    var isListedInSettings: Bool { get }
+
     /// 给定 query 返回已按本 plugin 内部 score 降序排序的候选动作。空/无匹配 query 返回 []。
     /// async 仅为未来插件（如剪贴板/网络）预留；AppLauncherPlugin 实现是内存级即时返回。
     func actions(for query: String) async -> [LauncherAction]
@@ -38,4 +46,6 @@ extension BuiltinPlugin {
     var summary: String { "" }
     var description: String { "" }
     var pluginKeywords: [String] { [] }
+    var replacesCommunityPluginRow: String? { nil }
+    var isListedInSettings: Bool { true }
 }

@@ -102,6 +102,10 @@ Launcher 是一个浮窗输入框。用户输入文字后，按以下顺序处�
 还支持候选通道：写 \`BUDDY_OUTPUT_CANDIDATES\` 指向的 JSON 文件，
 格式 \`[{"id":"stop","title":"关闭","selection":"stop"}]\`，
 用户点选后会以 \`selection\` 字段重入本插件执行选中动作。
+stdout 默认按 markdown 渲染。如果输出的是要原样交给用户的文本（代码、JSON、命令），
+在 plugin.json 里加 \`"plainOutput": true\`，面板会改用等宽字体按原文显示，
+网址、星号这些字符不会被当成格式。
+想让结果自动进剪贴板，加 \`"autoCopyToClipboard": true\`。
 
 ### prompt mode（纯 LLM）
 不跑子进程，直接把 system prompt 交给 LLM 单轮生成。

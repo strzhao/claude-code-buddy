@@ -385,7 +385,9 @@ final class PluginGalleryViewController: NSViewController, SettingsTabClickRecei
         renderState()
         do {
             // C6：内置插件数据源（Registry，priority 降序，含 summary/description/enabled-via-C3）
+            // 从属于社区插件的内置能力（isListedInSettings == false）不单独列出，跟随那个插件的开关
             let builtinEntries: [PluginEntry] = builtinRegistry.plugins
+                .filter { $0.isListedInSettings }
                 .sorted { $0.priority > $1.priority }
                 .map { plugin in
                     PluginEntry(

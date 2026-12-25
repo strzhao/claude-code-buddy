@@ -58,17 +58,22 @@ struct CommandConfig: Codable, Equatable {
     /// 对称 PromptConfig.autoCopyToClipboard。decodeIfPresent ?? false（向后兼容旧 plugin.json → 行为不变）。
     /// trustKey 不含此字段（改 autoCopy 不失效旧 trust，期望行为）。
     let autoCopyToClipboard: Bool
+    /// 输出按原文显示（2026-12-25 新增，可选）：stdout 不走 Markdown 渲染，原样用等宽字体显示。
+    /// 适合「取出的就是用户要的文本」的插件（如 snip）——Markdown 会把网址变成链接、
+    /// 把星号变成斜体，面板里看到的和复制到的内容不一致。decodeIfPresent ?? false（旧 plugin.json 行为不变）。
+    let plainOutput: Bool
 
-    /// 显式 init：autoCopyToClipboard 默认 false（向后兼容现有 memberwise 调用点）。
+    /// 显式 init：autoCopyToClipboard / plainOutput 默认 false（向后兼容现有 memberwise 调用点）。
     init(cmd: String, args: [String], env: [String: String]? = nil,
          requiredPath: [String]? = nil, deps: [PluginDep] = [],
-         autoCopyToClipboard: Bool = false) {
+         autoCopyToClipboard: Bool = false, plainOutput: Bool = false) {
         self.cmd = cmd
         self.args = args
         self.env = env
         self.requiredPath = requiredPath
         self.deps = deps
         self.autoCopyToClipboard = autoCopyToClipboard
+        self.plainOutput = plainOutput
     }
 }
 
@@ -127,6 +132,7 @@ extension PluginManifest {
         case cmd, args, env, requiredPath
         case systemPrompt, maxIterations, model, autoCopyToClipboard
         case deps
+        case plainOutput
         case parameters
         case icon
     }
@@ -170,7 +176,9 @@ extension PluginManifest {
                 // M1：deps 可选（decodeIfPresent ?? []），同 stdin
                 deps: try c.decodeIfPresent([PluginDep].self, forKey: .deps) ?? [],
                 // T0 扩展 A：autoCopyToClipboard 可选（对称 prompt mode），向后兼容旧 plugin.json
-                autoCopyToClipboard: try c.decodeIfPresent(Bool.self, forKey: .autoCopyToClipboard) ?? false
+                autoCopyToClipboard: try c.decodeIfPresent(Bool.self, forKey: .autoCopyToClipboard) ?? false,
+                // 输出按原文显示：可选，旧 plugin.json 缺字段 = false
+                plainOutput: try c.decodeIfPresent(Bool.self, forKey: .plainOutput) ?? false
             ))
         default:
             throw LauncherError.pluginManifestInvalid("unknown mode: \(mode)")
@@ -214,6 +222,8 @@ extension PluginManifest {
             if !cfg.deps.isEmpty { try c.encode(cfg.deps, forKey: .deps) }
             // T0 扩展 A：autoCopyToClipboard 非 false 才 encode（保持与 legacy 产物一致；false 省略）
             if cfg.autoCopyToClipboard { try c.encode(cfg.autoCopyToClipboard, forKey: .autoCopyToClipboard) }
+            // plainOutput 为 true 才写出（与 legacy 产物一致）
+            if cfg.plainOutput { try c.encode(cfg.plainOutput, forKey: .plainOutput) }
         }
         // P1：parameters 可选，nil 时不序列化（与 legacy 产物一致）
         try c.encodeIfPresent(parameters, forKey: .parameters)
@@ -363,6 +373,11 @@ extension PluginManifest {
     /// T0 扩展 A：command mode 也支持 autoCopy（对称 prompt mode）。
     var autoCopyToClipboard: Bool {
         promptConfig?.autoCopyToClipboard ?? commandConfig?.autoCopyToClipboard ?? false
+    }
+
+    /// 便利访问 plainOutput（command mode 返回声明值；其他 mode 返回 false，输出照常按 Markdown 渲染）。
+    var rendersPlainOutput: Bool {
+        commandConfig?.plainOutput ?? false
     }
 
     // ⚠️ 现有消费者 back-compat（stdin/command 时正常，prompt 时空值兜底）

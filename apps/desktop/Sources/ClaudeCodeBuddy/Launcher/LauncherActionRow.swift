@@ -47,11 +47,16 @@ struct LauncherActionRow: View {
                         .frame(width: 24, height: 24)
                 }
 
-                // App 名（主标题）：选中态白字加粗，未选中态 ink
+                // App 名（主标题）：选中态白字加粗，未选中态 ink。
+                // 标题只占一行（2026-12-25）：很长的标题（如长关键词的片段）以前会折成两行挤在 44pt 的行高里；
+                // 标题比右侧副标题优先保留，空间不够时先截断副标题。
                 Text(action.title)
                     .font(LauncherTheme.candidateName)
                     .fontWeight(isSelected ? .semibold : .medium)
                     .foregroundStyle(isSelected ? Color.white : LauncherTheme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
 
                 Spacer(minLength: 8)
 

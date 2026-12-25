@@ -149,6 +149,9 @@ enum LauncherTheme {
     /// 输出区正文 18pt（retry 2 第 8 轮 16→18）
     static let outputBody: Font = .system(size: 18)
 
+    /// 输出区按原文显示时的字体：14pt 等宽（插件声明 plainOutput 时使用，代码、JSON、命令这类内容更易读）
+    static let outputMono: Font = .system(size: 14, design: .monospaced)
+
     // MARK: - Layout Constants
 
     /// 像素阴影偏移（4,4）

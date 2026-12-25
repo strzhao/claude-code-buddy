@@ -58,9 +58,14 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
 
     // 展开态控件引用（reload 时清空，viewFor 重建时填）
     private var activeKeywordField: NSTextField?
+    /// 名称、分组输入框（新建与编辑都可填；都可选）。
+    private var activeNameField: NSTextField?
+    private var activeGroupField: NSTextField?
     private var activeContentEditor: NSTextView?
     private var activeSaveButton: NSButton?
     private var activeKeywordRow: SettingsFormRow?
+    /// 名称 / 分组这一行的表单行引用（字段级错误挂这里）。
+    private var activeLabelRow: SettingsFormRow?
     /// content 错误标签引用（content 行改为标签上 + editor 占满独立布局后，错误文案挂这里）。
     private var activeContentErrorLabel: NSTextField?
     /// 当前展开行 cell 的容器引用（计算 expandedRowHeight 用）
@@ -117,7 +122,7 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
         header.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(header)
 
-        searchField.placeholderString = "搜索 keyword..."
+        searchField.placeholderString = "搜索名称、关键词或内容..."
         searchField.target = self
         searchField.action = #selector(searchChanged)
         searchField.translatesAutoresizingMaskIntoConstraints = false
@@ -236,7 +241,9 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
             clearActiveControlRefs()
             tableView.reloadData()
             updateEmptyPlaceholder()
-            // 滚动到展开行可见区
+            // 滚动到展开行。同一时刻只展开一行：新建行展开时它占表格第 0 行，此时不会有别的数据行展开；
+            // 编辑某条片段时表格里没有新建行，数据行号就是表格行号。
+            // （以前这里固定加 1，编辑时会滚到下一行，把表单顶部的标题和 keyword 行挤出可视区域。）
             let tableRow = dataRowToTableRow(row)
             if tableRow >= 0 {
                 tableView.scrollRowToVisible(tableRow)
@@ -253,9 +260,10 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
     }
 
     /// 行索引映射：数据行（filteredItems 索引 / createRowIndex 哨兵）→ tableView row。
-    /// createRowIndex(-1) → tableView row 0；filteredItems[i] → tableView row i+1。
+    /// createRowIndex(-1) → tableView row 0；filteredItems[i] → tableView row i
+    /// （表格里出现新建行的唯一情况就是新建行自己展开着）。
     private func dataRowToTableRow(_ dataRow: Int) -> Int {
-        dataRow == Self.createRowIndex ? 0 : dataRow + 1
+        dataRow == Self.createRowIndex ? 0 : dataRow
     }
 
     /// tableView row → 数据行。tableView row 0 = 新建（仅展开时存在）/ 0..N-1 = filteredItems。
@@ -268,9 +276,12 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
 
     private func clearActiveControlRefs() {
         activeKeywordField = nil
+        activeNameField = nil
+        activeGroupField = nil
         activeContentEditor = nil
         activeSaveButton = nil
         activeKeywordRow = nil
+        activeLabelRow = nil
         activeContentErrorLabel = nil
         activeExpandedCell = nil
     }
@@ -328,10 +339,12 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
 
     @objc private func saveCreate() {
         let keyword = activeKeywordField?.stringValue ?? ""
+        let name = activeNameField?.stringValue
+        let group = activeGroupField?.stringValue
         let content = activeContentEditor?.string ?? ""
         clearCreateFieldErrors()
         do {
-            try service.add(keyword: keyword, content: content)
+            try service.add(keyword: keyword, content: content, name: name, group: group)
             BuddyLogger.shared.info("snippet added via GUI", subsystem: "snippets",
                                     meta: ["keyword": keyword])
             collapseAll()
@@ -345,10 +358,13 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
 
     @objc private func saveEdit() {
         guard let item = editingItem else { return }
+        let name = activeNameField?.stringValue
+        let group = activeGroupField?.stringValue
         let content = activeContentEditor?.string ?? ""
         clearContentError()
+        activeLabelRow?.clearValidation()
         do {
-            try service.edit(keyword: item.keyword, content: content)
+            try service.edit(keyword: item.keyword, name: name, group: group, content: content)
             BuddyLogger.shared.info("snippet edited via GUI", subsystem: "snippets",
                                     meta: ["keyword": item.keyword])
             collapseAll()
@@ -380,21 +396,29 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
 
     private func clearCreateFieldErrors() {
         activeKeywordRow?.clearValidation()
+        activeLabelRow?.clearValidation()
         clearContentError()
     }
 
     private func showCreateFieldError(_ err: SnippetsError) {
         switch err {
-        case .invalidKeyword, .keywordAlreadyExists, .keywordNotFound:
+        case .invalidKeyword, .keywordAlreadyExists, .keywordNotFound, .storeCorrupted:
             activeKeywordRow?.setError(err.errorDescription ?? "")
+        case .invalidLabel:
+            activeLabelRow?.setError(err.errorDescription ?? "")
         case .contentTooLong:
             showContentError(err.errorDescription ?? "")
         }
     }
 
     private func showEditFieldError(_ err: SnippetsError) {
-        // edit 态 keyword 只读，错误兜底显示在 content 卡
-        showContentError(err.errorDescription ?? "")
+        // edit 态 keyword 只读：名称/分组的错误挂在名称分组行，其余兜底显示在 content 卡
+        switch err {
+        case .invalidLabel:
+            activeLabelRow?.setError(err.errorDescription ?? "")
+        default:
+            showContentError(err.errorDescription ?? "")
+        }
     }
 
     // MARK: - content 错误（content 行独立布局后，文案挂 activeContentErrorLabel）
@@ -489,6 +513,33 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
         activeKeywordRow = kwRow
         group.addRow(kwRow)
 
+        // 名称 / 分组行（新建与编辑都可以填，都是可选项；长度上限 64，不能换行）
+        let nameField = NSTextField()
+        nameField.placeholderString = "名称，如：黄军"
+        nameField.stringValue = item?.name ?? ""
+        let groupField = NSTextField()
+        groupField.placeholderString = "分组，如：测试账号"
+        groupField.stringValue = item?.group ?? ""
+        activeNameField = nameField
+        activeGroupField = groupField
+
+        let labelStack = NSStackView()
+        labelStack.orientation = .horizontal
+        labelStack.alignment = .centerY
+        labelStack.spacing = SettingsTheme.spacingSm
+        for field in [nameField, groupField] {
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            labelStack.addArrangedSubview(field)
+        }
+        let labelRow = SettingsFormRow(
+            title: "名称 / 分组（可选）",
+            subtitle: nil,
+            control: labelStack
+        )
+        activeLabelRow = labelRow
+        group.addRow(labelRow)
+
         // content 行：标签在上 + 多行 editor 占满下方宽度（autopilot 2026-07-13：原用 SettingsFormRow
         // 左/右双栏，160 高 editor 被挤到右侧 control 区与 keyword 输入框同列错位"跑到 keyword 那边"。
         // 大文本应标签上 + editor 占满宽度。patterns/2026-07-02 width=0 三件套保留在 makeContentEditor）。
@@ -531,7 +582,9 @@ final class SnipPanelVC: NSViewController, PluginSettingsPanelProvider {
             editorScrollView.topAnchor.constraint(equalTo: contentLabel.bottomAnchor, constant: SettingsTheme.spacingXs),
             editorScrollView.leadingAnchor.constraint(equalTo: contentRowBox.leadingAnchor, constant: SettingsTheme.cardContentPadding),
             editorScrollView.trailingAnchor.constraint(equalTo: contentRowBox.trailingAnchor, constant: -SettingsTheme.cardContentPadding),
-            editorScrollView.heightAnchor.constraint(equalToConstant: 160),
+            // 编辑框 120pt（约 7 行）。表单加了一行「名称 / 分组」后，160pt 会让整张表单高过列表的可视区域，
+            // 「保存」按钮被挤到可视区域之外；内容更长的片段在编辑框内滚动。
+            editorScrollView.heightAnchor.constraint(equalToConstant: 120),
 
             contentErrorLabel.topAnchor.constraint(equalTo: editorScrollView.bottomAnchor, constant: SettingsTheme.spacingXs),
             contentErrorLabel.leadingAnchor.constraint(equalTo: contentRowBox.leadingAnchor, constant: SettingsTheme.cardContentPadding),
@@ -765,7 +818,7 @@ extension SnipPanelVC: NSTableViewDataSource, NSTableViewDelegate {
             let cell = (tableView.makeView(withIdentifier: cellId, owner: self) as? SnipCollapsedCellView)
                 ?? SnipCollapsedCellView()
             cell.identifier = cellId
-            cell.configure(keyword: item.keyword, content: item.content, dataRow: dataRow)
+            cell.configure(item: item, dataRow: dataRow)
             cell.onEdit = { [weak self] r in self?.editRowTriggered(r) }
             cell.onDelete = { [weak self] r in self?.deleteRowTriggered(r) }
             cell.setAccessibilityIdentifier("settings.plugins.snip.row.\(dataRow)")
@@ -773,14 +826,33 @@ extension SnipPanelVC: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    /// 行高：展开行自适应（用估计高度），折叠行固定。
+    /// 行高：展开行按表单实际需要的高度，折叠行固定。
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         let dataRow = tableRowToDataRow(row)
         if dataRow == Self.createRowIndex || expandedRow == dataRow {
-            // 展开行：编辑表单高度（标题 + keyword 行 44 + content 行 ~200 + hint ~60 + actionbar ~40 + padding）
-            return 420
+            let listWidth = tableView.tableColumns.first?.width ?? 736
+            return Self.expandedRowHeight(forListWidth: listWidth)
         }
         return 64
+    }
+
+    /// 展开行高度缓存（键 = 列表宽度取整）。
+    private static var expandedRowHeightCache: [Int: CGFloat] = [:]
+
+    /// 展开行的高度：按新建表单在这个列表宽度下实际需要的高度来算（新建与编辑的表单行数相同）。
+    /// 不写死数值——表单里增减一行后，写死的数容易偏小，Auto Layout 会把最容易压缩的文字
+    /// （「content」标题、占位符说明）挤到几像素高，看起来就像没了。
+    static func expandedRowHeight(forListWidth width: CGFloat) -> CGFloat {
+        let key = Int(width.rounded())
+        if let cached = expandedRowHeightCache[key] {
+            return cached
+        }
+        let form = SnipPanelVC().makeEditorContainer(mode: .create, item: nil)
+        // 先把宽度钉成列表宽度，再用 fittingSize 取满足约束的最小高度
+        form.widthAnchor.constraint(equalToConstant: width).isActive = true
+        let height = ceil(form.fittingSize.height)
+        expandedRowHeightCache[key] = height
+        return height
     }
 
     /// 点折叠行空白区展开（accordion）。点按钮区由按钮自身处理（不触发）。
@@ -823,11 +895,15 @@ extension SnipPanelVC: NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-// MARK: - SnipCollapsedCellView（折叠态卡片：keyword + content 预览 + 行内 ✎/🗑 按钮）
+// MARK: - SnipCollapsedCellView（折叠态卡片：名称或 keyword + 内容预览 + 分组标记 + 行内 ✎/🗑 按钮）
 
 final class SnipCollapsedCellView: NSTableCellView {
     private let keywordLabel = NSTextField(labelWithString: "")
     private let contentLabel = NSTextField(labelWithString: "")
+    /// 分组标记：标题右侧的小胶囊；没有分组时隐藏。
+    private let groupTag = NSTextField(labelWithString: "")
+    /// 分组标记隐藏时把宽度收到 0（隐藏的视图仍占布局空间，需要这条约束收掉）。
+    private var groupTagZeroWidth: NSLayoutConstraint?
     private let editButton = NSButton()
     private let deleteButton = NSButton()
     private var dataRow: Int = 0
@@ -864,6 +940,20 @@ final class SnipCollapsedCellView: NSTableCellView {
         contentLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentLabel)
 
+        // 分组标记（圆角胶囊，系统配色跟随深浅模式）
+        groupTag.font = SettingsTheme.rowSubtitleFont()
+        groupTag.textColor = .secondaryLabelColor
+        groupTag.isEditable = false
+        groupTag.isSelectable = false
+        groupTag.isBordered = false
+        groupTag.isBezeled = true
+        groupTag.bezelStyle = .roundedBezel
+        groupTag.drawsBackground = false
+        groupTag.lineBreakMode = .byTruncatingTail
+        groupTag.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(groupTag)
+        groupTagZeroWidth = groupTag.widthAnchor.constraint(equalToConstant: 0)
+
         // 编辑按钮（✎）
         editButton.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: "编辑")
         editButton.bezelStyle = .inline
@@ -887,7 +977,12 @@ final class SnipCollapsedCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             keywordLabel.topAnchor.constraint(equalTo: topAnchor, constant: SettingsTheme.spacingSm),
             keywordLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SettingsTheme.spacingMd),
-            keywordLabel.trailingAnchor.constraint(lessThanOrEqualTo: editButton.leadingAnchor, constant: -SettingsTheme.spacingSm),
+            keywordLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupTag.leadingAnchor, constant: -SettingsTheme.spacingSm),
+
+            // 分组标记：与标题同一行，紧挨在编辑按钮左侧；最宽 160pt，超出截断
+            groupTag.centerYAnchor.constraint(equalTo: keywordLabel.centerYAnchor),
+            groupTag.trailingAnchor.constraint(equalTo: editButton.leadingAnchor, constant: -SettingsTheme.spacingSm),
+            groupTag.widthAnchor.constraint(lessThanOrEqualToConstant: 160),
 
             contentLabel.topAnchor.constraint(equalTo: keywordLabel.bottomAnchor, constant: SettingsTheme.spacingXs),
             contentLabel.leadingAnchor.constraint(equalTo: keywordLabel.leadingAnchor),
@@ -906,10 +1001,30 @@ final class SnipCollapsedCellView: NSTableCellView {
         ])
     }
 
-    func configure(keyword: String, content: String, dataRow: Int) {
-        keywordLabel.stringValue = keyword
-        contentLabel.stringValue = content
+    /// 填充折叠态卡片。
+    /// - 标题：名称（没有名称时用 keyword）。
+    /// - 第二行：有名称时先写 keyword（记住触发词），再接内容的第一行；没有名称时直接显示内容（最多两行）。
+    /// - 分组：有分组时在标题右侧显示分组标记。
+    func configure(item: SnippetItem, dataRow: Int) {
+        keywordLabel.stringValue = item.displayTitle
+        contentLabel.stringValue = Self.subtitle(for: item)
         self.dataRow = dataRow
+
+        if let group = item.group {
+            groupTag.stringValue = group
+            groupTag.isHidden = false
+            groupTagZeroWidth?.isActive = false
+        } else {
+            groupTag.stringValue = ""
+            groupTag.isHidden = true
+            groupTagZeroWidth?.isActive = true
+        }
+    }
+
+    private static func subtitle(for item: SnippetItem) -> String {
+        guard item.name != nil else { return item.content }
+        let firstLine = item.content.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        return "\(item.keyword) · \(firstLine)"
     }
 
     @objc private func handleEdit() { onEdit?(dataRow) }

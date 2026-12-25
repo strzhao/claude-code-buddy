@@ -19,6 +19,12 @@
 # candidates JSON schema（与 qzh 同款）：
 #   [{id, title, subtitle?, selection}]
 #   selection 字段用于 submitWithCandidate 回调（command mode only）
+#
+# 与 App 内即时候选的关系（2026-12-25）：
+#   启动器里输入 snip 后的实时筛选由 App 内置的 SnippetInstantPlugin 完成（内存级查询，随按键刷新），
+#   有片段候选时不再显示本插件的通用插件行。本脚本保留给 `buddy run snip`、AI 工具调用，
+#   以及没有片段候选时回退到的通用插件行；两边的匹配范围一致（名称、keyword、分组、内容）。
+#   plugin.json 声明 plainOutput:true，本脚本写到 stdout 的内容在面板里按原文显示，不按 Markdown 渲染。
 
 set -euo pipefail
 
@@ -93,12 +99,13 @@ CANDIDATE_COUNT="$(printf '%s' "$CANDIDATES_RAW" | jq 'length' 2>/dev/null || ec
 # 构造 candidates JSON（选中=复制）
 build_candidates_json() {
     local raw="$1"
-    # 每条 → {id: keyword, title: keyword, subtitle: snippet, selection: "copy:<keyword>"}
+    # 每条 → {id: keyword, title: 名称或 keyword, subtitle: 单行预览, selection: "copy:<keyword>"}
+    # 有名称时标题显示名称，副标题先带 keyword（记住触发词）；预览已是单行（见 snippets.sh）。
     # selection=copy:<kw>：用户选中 → 框架回调 → 路径 1 输出 content → autoCopy
     printf '%s' "$raw" | jq -c '[.[] | {
         id: .keyword,
-        title: ("📍 \(.keyword)"),
-        subtitle: .snippet,
+        title: ("📍 " + (.name // .keyword)),
+        subtitle: (if .name then (.keyword + " · " + .snippet) else .snippet end),
         selection: ("copy:" + .keyword)
     }]' 2>/dev/null || echo "[]"
 }
@@ -114,7 +121,7 @@ fi
 # stdout 输出（便于 run 调试观测 + 用户直接看候选）
 if [ "$CANDIDATE_COUNT" = "0" ]; then
     if [ -z "$QUERY" ]; then
-        echo "暂无文本片段。用「加个 <关键词> 内容 <内容>」添加片段。"
+        echo "暂无文本片段。在「设置 › 插件 › snip」里添加。"
     else
         echo "未找到匹配 '$QUERY' 的片段。"
     fi
@@ -127,5 +134,5 @@ if [ -z "$QUERY" ]; then
 else
     echo "匹配 '$QUERY' 的片段（共 $CANDIDATE_COUNT 条，选中可复制）："
 fi
-printf '%s' "$CANDIDATES_RAW" | jq -r '.[] | "  \(.keyword): \(.snippet)"' 2>/dev/null || true
+printf '%s' "$CANDIDATES_RAW" | jq -r '.[] | "  " + (.name // .keyword) + ": " + .snippet' 2>/dev/null || true
 exit 0

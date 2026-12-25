@@ -1,8 +1,8 @@
 {
   "name": "snip",
-  "version": "0.1.0",
-  "summary": "文本片段速取：snip <关键词> 秒回复制",
-  "description": "存常用文本片段（签名、地址、常用回复等），输入 snip <关键词> 立即取出并自动复制到剪贴板。支持 {date}/{time}/{clipboard} 动态占位符。空查询列出全部，模糊词列出候选，可从候选中删除片段。",
+  "version": "0.2.0",
+  "summary": "文本片段：输入 snip 后继续输入即可筛选，回车复制",
+  "description": "保存常用文本片段（签名、地址、常用回复等）。在启动器输入 snip，片段会随着继续输入的内容实时筛选（按名称、关键词或内容匹配），按回车把选中的片段复制到剪贴板。支持 {date}/{time}/{clipboard} 动态占位符。片段在「设置 › 插件 › snip」里管理，可以填写名称和分组。",
   "keywords": ["snip", "片段", "snippet"],
   "mode": "command",
   "cmd": "./snip.sh",
@@ -10,6 +10,7 @@
   "env": null,
   "timeout": 5,
   "autoCopyToClipboard": true,
+  "plainOutput": true,
   "deps": [
     { "check": "jq", "brew": "jq", "label": "JSON 处理" }
   ]

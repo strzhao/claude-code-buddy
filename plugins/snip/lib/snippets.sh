@@ -2,8 +2,11 @@
 # snippets.sh — snip / snip-mgr 共享 helper（sourced，不直接执行）
 #
 # 数据模型（snippets.json，契约 C9）：
-#   顶级数组，元素 {"keyword":"sig","content":"...","created_at":"...","updated_at":"..."}
+#   顶级数组，元素 {"keyword":"sig","content":"...","name":"签名","group":"常用",
+#                   "created_at":"...","updated_at":"..."}
 #   keyword 唯一键；content 可多行；created_at/updated_at 为 ISO8601。
+#   name / group 可选（2026-12-25 新增）：名称是给人看的标题，分组用来在列表里聚拢；
+#   旧数据没有这两个字段照常可用，未填写时不写出。App 设置页与这里读写同一个文件。
 #
 # 文件位置：${BUDDY_SNIPPETS_FILE:-$HOME/.buddy/snippets.json}
 #
@@ -72,7 +75,8 @@ snippets_get() {
         return 0
     fi
     local content
-    content="$(echo "$data" | jq -r --arg k "$kw" '.[] | select(.keyword == $k) | .content' 2>/dev/null | head -n1)"
+    # keyword 唯一，取第一条即可。不能用 `head -n1`：它会把多行 content 截成第一行。
+    content="$(echo "$data" | jq -r --arg k "$kw" 'first(.[] | select(.keyword == $k) | .content) // empty' 2>/dev/null)"
     if [ -z "$content" ]; then
         return 0
     fi
@@ -80,10 +84,25 @@ snippets_get() {
     expand_placeholders "$content"
 }
 
-# MARK: - snippets_search：模糊匹配候选列表
+# MARK: - 片段候选的公共 jq 过滤器
+#
+# 与 App 内即时候选（SnippetInstantPlugin）用同一套匹配范围：名称、keyword、分组、内容
+# 任一包含查询词即命中（不区分 ASCII 大小写）；查询词为空 = 列出全部。
+# 输出元素带 keyword / name / group / content 和单行预览 snippet；按分组、名称、keyword 排序，
+# 没有分组的排在最后。
+SNIPPETS_CANDIDATES_FILTER='
+    def preview: gsub("\\s+"; " ") | .[0:80];
+    ($q | ascii_downcase) as $f
+    | [.[] | select(
+          ((.name // "") + " " + .keyword + " " + (.group // "") + " " + .content
+            | ascii_downcase | contains($f)))
+       | {keyword, name, group, content, snippet: (.content | preview)}]
+    | sort_by([.group // "\uffff", .name // .keyword, .keyword])'
+
+# MARK: - snippets_search：按查询词筛选候选列表
 #
 # 用法：snippets_search <query>
-# stdout = JSON 数组 [{keyword, content, snippet(content,80)}]（命中条目，按 keyword 字典序）
+# stdout = JSON 数组 [{keyword, name, group, content, snippet}]（命中条目）
 # 未命中 → "[]"（C11，不崩）
 snippets_search() {
     local q="$1"
@@ -92,25 +111,20 @@ snippets_search() {
         echo "[]"
         return 0
     fi
-    # 模糊匹配：keyword contains query（大小写敏感，简化实现；query 空则列全部）
-    if [ -z "$q" ]; then
-        echo "$data" | jq -c '[.[] | {keyword, content, snippet: (.content[:80])}] | sort_by(.keyword)' 2>/dev/null || echo "[]"
-    else
-        echo "$data" | jq -c --arg q "$q" '[.[] | select(.keyword | ascii_downcase | contains($q|ascii_downcase)) | {keyword, content, snippet: (.content[:80])}] | sort_by(.keyword)' 2>/dev/null || echo "[]"
-    fi
+    echo "$data" | jq -c --arg q "$q" "$SNIPPETS_CANDIDATES_FILTER" 2>/dev/null || echo "[]"
 }
 
 # MARK: - snippets_list：列全部
 #
 # 用法：snippets_list
-# stdout = JSON 数组 [{keyword, snippet}]（按 keyword 字典序）
+# stdout = JSON 数组 [{keyword, name, group, snippet}]
 snippets_list() {
     local data
     if ! data="$(snippets_load 2>/dev/null)"; then
         echo "[]"
         return 0
     fi
-    echo "$data" | jq -c '[.[] | {keyword, snippet: (.content[:80])}] | sort_by(.keyword)' 2>/dev/null || echo "[]"
+    echo "$data" | jq -c --arg q "" "$SNIPPETS_CANDIDATES_FILTER | map(del(.content))" 2>/dev/null || echo "[]"
 }
 
 # MARK: - snippets_add：新增（keyword 唯一，已存在则失败）

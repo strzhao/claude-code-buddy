@@ -71,6 +71,8 @@ final class QueryHandler {
         switch action {
         case "inspect":
             return handleInspect(query: query)
+        case "set_cat_hidden":
+            return handleSetCatHidden(query: query)
         case "click":
             return handleClick(query: query)
         case "food":
@@ -152,8 +154,10 @@ final class QueryHandler {
                 "state": info.state.rawValue,
                 "label": info.label,
                 "color": "\(info.color)",
+                "source": info.source,
                 // C-INSPECT-FIELD：inspect-all 与 per-session inspect 同构字段
                 "is_headless": info.isHeadless,
+                "is_cat_hidden": info.isCatHidden,
                 "onscreen": isOnscreen(info),
             ]
         }
@@ -161,6 +165,26 @@ final class QueryHandler {
         return okResponse(data: [
             "sessions": sessionDicts,
             "total": sessionDicts.count,
+        ])
+    }
+
+    // MARK: - Set Cat Hidden
+
+    private func handleSetCatHidden(query: [String: Any]) -> Data {
+        guard let sessionId = query["session_id"] as? String else {
+            return errorResponse(message: "set_cat_hidden requires 'session_id'")
+        }
+        guard let hidden = query["hidden"] as? Bool else {
+            return errorResponse(message: "set_cat_hidden requires boolean 'hidden'")
+        }
+        guard sessionManager.setCatHidden(hidden, for: sessionId),
+              let info = sessionManager.sessionInfo(for: sessionId) else {
+            return errorResponse(message: "session not found or headless: \(sessionId)")
+        }
+        return okResponse(data: [
+            "session_id": sessionId,
+            "is_cat_hidden": info.isCatHidden,
+            "onscreen": isOnscreen(info),
         ])
     }
 
@@ -823,8 +847,10 @@ final class QueryHandler {
         if let desc = info.toolDescription { dict["tool_description"] = desc }
         if let model = info.model { dict["model"] = model }
         if let startedAt = info.startedAt { dict["started_at"] = ISO8601DateFormatter().string(from: startedAt) }
-        // C-INSPECT-FIELD：后台任务归类 + 是否已上屏猫（S1-P2 registered/onscreen 差集断言用）
+        // C-INSPECT-FIELD：后台任务归类 + 是否手动隐藏 + 来源 + 是否已上屏猫
+        dict["source"] = info.source
         dict["is_headless"] = info.isHeadless
+        dict["is_cat_hidden"] = info.isCatHidden
         dict["onscreen"] = isOnscreen(info)
         return dict
     }

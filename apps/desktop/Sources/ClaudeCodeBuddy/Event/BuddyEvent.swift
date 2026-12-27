@@ -13,6 +13,11 @@ struct StateChangeEvent {
     let label: String?
     /// C-NO-NOTIFY：后台任务不产生主动提醒（NotificationManager/SoundManager 过滤依据）
     var isHeadless: Bool = false
+    /// 用户手动隐藏该会话的小猫咪时同步静音（不弹通知、不出提示音）
+    var isCatHidden: Bool = false
+
+    /// 统一静音口径：后台任务或用户手动隐藏小猫咪
+    var isMuted: Bool { isHeadless || isCatHidden }
 }
 
 struct LabelChangeEvent {

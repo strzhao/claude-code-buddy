@@ -51,12 +51,14 @@ echo ""
 
 # ── Run suites in dependency order ─────────────────────────────────────────
 # 1. Build must pass before socket/bundle tests can run.
-# 2. Hook script test is standalone (no running app needed).
+# 2. Hook script tests are standalone (no running app needed; the agy suite uses a
+#    private socket via BUDDY_SOCKET_PATH so it never touches the live one).
 # 3. Socket and multi-session tests need the built binary.
 # 4. Bundle test needs the bundle script.
 
 run_suite "$SCRIPT_DIR/test-build.sh"
 run_suite "$SCRIPT_DIR/test-hook-script.sh"
+run_suite "$SCRIPT_DIR/test-agy-hook-script.sh"
 run_suite "$SCRIPT_DIR/test-session-start.acceptance.test.sh"
 run_suite "$SCRIPT_DIR/test-socket-protocol.sh"
 run_suite "$SCRIPT_DIR/test-multi-session.sh"

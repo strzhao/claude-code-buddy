@@ -4,6 +4,14 @@
 # Reads camelCase hook payload from stdin JSON (provided by agy CLI),
 # translates it to the Buddy Unix socket protocol (/tmp/claude-buddy.sock),
 # and always outputs `{}` to stdout (strict protojson contract).
+#
+# Subagent conversations are dropped (C-AGY-ROOT-ONLY): agy fires hooks for
+# root and child conversations alike, and one root fan-out can spawn several
+# children per second. Each child would otherwise become its own cat and its
+# `Stop` would play the task_complete sound — parity with the Claude plugin,
+# which hooks `Stop` but not `SubagentStop`. A payload is a child when
+# `rootConversationId` is present and differs from `conversationId`; a missing
+# field (older agy) keeps the previous behaviour and is treated as root.
 
 SOCKET_PATH="${BUDDY_SOCKET_PATH:-/tmp/claude-buddy.sock}"
 
@@ -15,8 +23,11 @@ fi
 
 HOOK_INPUT="$(cat)"
 
-# Extract conversationId and cwd once in Python (also find agy ancestor PID)
-IFS=$'\t' read -r SESSION_ID HOOK_EVENT_NAME HOOK_CWD AGY_PID <<EOF
+# Extract conversationId and cwd once in Python (also find agy ancestor PID,
+# and whether this is a child conversation).
+# IS_CHILD 必须放第一位：IFS=制表符会把连续空字段折叠成一个分隔符，
+# 放末尾时 agy_pid 为空会让标志错位进 AGY_PID。
+IFS=$'\t' read -r IS_CHILD SESSION_ID HOOK_EVENT_NAME HOOK_CWD AGY_PID <<EOF
 $(HOOK_INPUT="$HOOK_INPUT" python3 - <<'PYMETA'
 import os, sys, json, subprocess
 
@@ -27,6 +38,7 @@ except Exception:
 
 sid = d.get("conversationId") or d.get("session_id") or ""
 evt = d.get("hookEventName") or d.get("hook_event_name") or ""
+root = d.get("rootConversationId") or ""
 cwd = d.get("cwd") or ""
 if not cwd:
     ws = d.get("workspacePaths")
@@ -62,14 +74,24 @@ for _ in range(6):
 def clean(v):
     return str(v).replace("\t", " ").replace("\n", " ")
 
-print(f"{clean(sid)}\t{clean(evt)}\t{clean(cwd)}\t{clean(agy_pid)}")
+# C-AGY-ROOT-ONLY: child conversation ⇔ rootConversationId present and ≠ conversationId
+is_child = "1" if (sid and root and root != sid) else "0"
+
+print(f"{is_child}\t{clean(sid)}\t{clean(evt)}\t{clean(cwd)}\t{clean(agy_pid)}")
 PYMETA
 )
 EOF
 
+# C-AGY-ROOT-ONLY: subagent conversations never reach buddy — no cat, no sound,
+# no notification, and no terminal_id lookup (skips the osascript calls below).
+if [ "$IS_CHILD" = "1" ]; then
+    printf '{}'
+    exit 0
+fi
+
 # Note: read with default IFS splits on spaces in cwd; re-extract cleanly in final python block,
 # and only use python for terminal_id cache key below.
-TERMINAL_CACHE_DIR="/tmp/claude-buddy-terminals"
+TERMINAL_CACHE_DIR="${BUDDY_TERMINAL_CACHE_DIR:-/tmp/claude-buddy-terminals}"
 find "$TERMINAL_CACHE_DIR" -type f -mmin +1440 -delete 2>/dev/null || true
 TERMINAL_ID=""
 

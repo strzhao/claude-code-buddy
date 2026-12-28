@@ -54,8 +54,8 @@
     },
     {
       "name": "snip",
-      "version": "0.1.0",
-      "description": "文本片段速取：snip <关键词> 秒回复制",
+      "version": "0.2.0",
+      "description": "文本片段：输入 snip 后继续输入即可筛选，回车复制",
       "category": "utility",
       "author": {
         "name": "stringzhao"

@@ -52,6 +52,10 @@ Sources/
 │   │       │   ├── PastePlugin.swift            # BuiltinPlugin 实现：cb/剪贴板 触发 → snapshot 过滤 → Enter 回写剪贴板
 │   │       │   ├── ClipboardHistoryService.swift # 常驻 Timer 0.5s 轮询 changeCount + sha8 去重 + Concealed 排除 + JSON 持久化
 │   │       │   └── ClipboardHistoryItem.swift   # 条目模型（4 类型：text/image/file/html）
+│   │       ├── Snip/                      # 片段即时候选（priority=160，2026-12-25）
+│   │       │   ├── SnippetInstantPlugin.swift    # BuiltinPlugin 实现：snip <筛选词> → 实时匹配 → 回车复制
+│   │       │   ├── SnippetsService.swift  # 片段库数据层：~/.buddy/snippets.json 读写 + 排序 + 相关度（设置页与启动器共用）
+│   │       │   └── SnippetItem.swift      # 片段模型：keyword/content/name?/group? + 时间戳
 │   │       ├── System/                   # 第二个内置插件：系统命令（task 012）
    │       │   ├── SystemCommandPlugin.swift  # BuiltinPlugin 实现：lock 命令 → 锁屏（priority=100）
    │       │   └── ScreenLocking.swift    # seam 协议：生产 LoginFrameworkScreenLocker / 测试 Mock
@@ -126,6 +130,14 @@ Alfred 式 AI 启动器：Ctrl+Space 召唤浮窗 + AI 路由 + CLI 插件。**�
 - 本地化中文名索引（2026-09-28）：`AppIndexScanner.localizedExtraAliases` 两路并集追加进别名——① MDItem 主路 `MDItemCopyAttribute(kMDItemDisplayName)`（系统 app 的 zh_CN.lproj 为空目录，唯一有效中文来源：Calendar→日历）；② zh lproj/InfoPlist.strings 辅路（探测列表 = 连字符 `zh-Hans/zh-Hant/zh-HK/zh-TW` + 下划线 `zh_CN/zh_TW/zh_HK` 共 7 变体闭集）。含 CJK 别名自动生成拼音（日历→rili/rl）；Spotlight 未索引/读取失败静默降级（条目照常构建）。注意：`displayName(atPath:)`/`localizedNameKey`/`Bundle.localizedString` 对系统 app 实测均返回英文，勿用
 - `AppMatcher` 打分：前缀(1000) > 词首连续(500) > 子序列(100)，同分按 name 字典序稳定排序
 - `AppIndex` TTL=60s 后台重扫，冷启动 fire-and-forget 不阻塞 UI
+
+**SnippetInstantPlugin**（片段即时候选，`priority=160`，2026-12-25）：
+- 触发词与社区插件 `plugins/snip` 的 keywords 一致（`snip` / `片段` / `snippet`）；触发词之后的内容是筛选词，空格可有可无，同时命中多个触发词取最长的
+- 匹配范围与相关度：keyword 完全 1000、名称完全 980、keyword 前缀 900、名称前缀 880、keyword 包含 800、名称包含 780、分组包含 700、内容包含 600；筛选词为空时全部 500。同分保持列表顺序（分组 → 标题 → keyword，没有分组的排最后）
+- 候选行：标题显示名称（没有名称用 keyword），副标题是「keyword · 内容单行预览」；回车复制展开占位符后的内容，面板随内置候选的 perform 自动关闭
+- 与社区插件 snip 的关系：`replacesCommunityPluginRow = "snip"`（已有片段候选时不再显示它的通用插件行）；`isListedInSettings = false`（设置页不单独列出，跟随 snip 插件的开关）；只在 snip 已安装且启用时生效
+- 片段文件 `~/.buddy/snippets.json` 是唯一事实来源，导入脚本等外部工具也会写它：`SnippetsService` 的读接口先看文件是否变过（修改时间 + 大小），写接口在修改前先重读；文件解析失败时拒绝写入
+- 它属于「内置保留边界」第 3 类（高频）：候选要跟着每一次按键刷新，必须是进程内查询
 
 **3 处交互优化**：
 - Emacs 键位：`Ctrl-N` 下 / `Ctrl-P` 上，在候选列表导航
@@ -289,6 +301,7 @@ CLI mirror `cliDisplaySummary` 同语义（C5 双绑，`cliFirstSentence` 与 `f
 - API：`BuiltinPluginEnabledStore.isEnabled(id:)` / `setEnabled(id:enabled:)`。默认全 enabled。
 - 关闭语义：`BuiltinPluginRegistry.actions(for:)` 跳过 disabled（不产生候选/不响应）。
 - **Paste 关闭语义**：仅阻断候选展示，`ClipboardHistoryService` Timer 仍记录剪贴板（YAGNI，设置页有 tooltip 说明）。
+- **从属于社区插件的内置能力**（如片段即时候选 `snippets`）：`isListedInSettings = false`，设置页的内置列表不列出它（`PluginGalleryViewController.refresh` 过滤），开关跟随所属的社区插件。
 - 外部插件开关仍走 `.disabled` 文件（`PluginManager.enable/disable`），两套独立。
 
 ### 统一 CLI hub（AI 能力暴露，2026-07-16）

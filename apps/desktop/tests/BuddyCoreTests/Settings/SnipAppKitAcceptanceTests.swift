@@ -33,68 +33,49 @@ import AppKit
 @MainActor
 final class SnipAppKitAcceptanceTests: XCTestCase {
 
-    // MARK: - 临时 HOME 隔离（AC-CRUD-03 用）
+    // MARK: - 片段文件隔离（AC-CRUD-03 用）
     //
-    // handleDeleteResponse 内部硬编码 SnippetsService.shared（读 ~/.buddy/snippets.json，
-    // 路径由 NSHomeDirectory() 决定）。单例 static let 在首次访问时初始化一次并缓存路径，
-    // 故 HOME 重定向必须在**首次访问 .shared 之前**（patterns/2026-07-09：测试方法内 setenv
-    // 对已初始化单例太晚）。红队策略：setUp 早期 setenv("HOME", tempDir) + 用唯一 keyword
-    // 命名空间隔离 + tearDown 清理 + 同时读磁盘 json 作 source-of-truth 兜底。
+    // handleDeleteResponse 内部硬编码 SnippetsService.shared。以前靠重定向 HOME 让单例落到临时目录，
+    // 但单例一旦被更早的测试初始化，重定向就不生效，测试会直接写用户的真实 ~/.buddy/snippets.json
+    //（2026-12-25 实测确实改写了文件）。现在改为在 setUp 把 .shared 换成指向临时文件的实例、
+    // tearDown 换回，磁盘断言因此可以一直是强断言。
 
-    /// 测试进程原始 HOME（tearDown 还原）。
-    private var originalHOME: String?
-    /// 临时 HOME 目录（~/.buddy/snippets.json 落此）。
-    private var tempHOME: URL!
-    /// 临时 snippets.json 路径（tempHOME/.buddy/snippets.json）。
+    /// 测试前的共享实例（tearDown 还原）。
+    private var originalShared: SnippetsService?
+    /// 本测试用的临时片段文件。
     private var tempSnippetsFile: URL!
-    /// 本测试用唯一 keyword 前缀（防与其他测试 / 用户数据冲突）。
+    /// 临时目录（tearDown 删除）。
+    private var tempDir: URL!
+    /// 本测试用唯一 keyword 前缀（防与其他测试冲突）。
     private let keywordPrefix = "acceptanceRedTeam_\(UUID().uuidString.prefix(8))"
 
     override func setUp() {
         super.setUp()
-        // 记录原始 HOME（还原用）。
-        originalHOME = ProcessInfo.processInfo.environment["HOME"]
 
-        // 建临时 HOME 目录。
-        let tmpBase = FileManager.default.temporaryDirectory
+        tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("SnipAppKitAcceptance-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: tmpBase, withIntermediateDirectories: true)
-        tempHOME = tmpBase
-
-        // 重定向 HOME（让 NSHomeDirectory() / SnippetsService.shared 落临时目录）。
-        // setenv 在单例首次访问前生效即隔离成功；若单例已被其他测试初始化则 HOME 无效，
-        // 此时靠唯一 keyword 命名空间 + tearDown 清理兜底（见各测试断言双路：list + 磁盘）。
-        setenv("HOME", tempHOME.path, 1)
-
-        // 临时 snippets.json 路径（与 SnippetsService 生产路径计算逻辑对齐：
-        // NSHomeDirectory()/.buddy/snippets.json）。
-        let buddyDir = tempHOME.appendingPathComponent(".buddy", isDirectory: true)
-        try? FileManager.default.createDirectory(at: buddyDir, withIntermediateDirectories: true)
-        tempSnippetsFile = buddyDir.appendingPathComponent("snippets.json", isDirectory: false)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        tempSnippetsFile = tempDir.appendingPathComponent("snippets.json", isDirectory: false)
         // 预置空文件（与 SnippetsService.load 容错语义一致：缺失→空列表）。
         try? Data("[]".utf8).write(to: tempSnippetsFile)
+
+        originalShared = SnippetsService.shared
+        SnippetsService.shared = SnippetsService(snippetsFile: tempSnippetsFile)
     }
 
     override func tearDown() {
-        // 还原 HOME 环境。
-        if let prev = originalHOME {
-            setenv("HOME", prev, 1)
-        } else {
-            unsetenv("HOME")
-        }
-
-        // 清理本测试写入 SnippetsService.shared 的唯一 keyword（防残留）。
-        // 幂等：delete 不存在不报错。
+        // 清理本测试写入的 keyword（防残留）。幂等：delete 不存在不报错。
         let service = SnippetsService.shared
-        _ = service.load() // 刷新磁盘最新状态
-        let allItems = service.list()
-        let mine = allItems.filter { $0.keyword.hasPrefix("acceptanceRedTeam_") }
+        let mine = service.list().filter { $0.keyword.hasPrefix("acceptanceRedTeam_") }
         for item in mine {
             service.delete(keyword: item.keyword)
         }
 
-        // 删临时 HOME 目录。
-        try? FileManager.default.removeItem(at: tempHOME)
+        // 还原共享实例，删临时目录。
+        if let originalShared {
+            SnippetsService.shared = originalShared
+        }
+        try? FileManager.default.removeItem(at: tempDir)
 
         super.tearDown()
     }
@@ -204,7 +185,7 @@ final class SnipAppKitAcceptanceTests: XCTestCase {
     // MARK: - AC-CRUD-03：删除二次确认 NSAlert（取消保留 / 确认删除）
 
     /// AC-CRUD-03 [delete-confirm-alert-cancel-preserves-and-confirm-deletes]：
-    /// 临时 HOME + add 一条 snippet → presentDeleteAlert(for:) 断言按钮文案（「确认删除」/「取消」）
+    /// 临时片段文件 + add 一条 snippet → presentDeleteAlert(for:) 断言按钮文案（「确认删除」/「取消」）
     /// + messageText 含 keyword → handleDeleteResponse(.alertSecondButtonReturn, ...)（取消）→
     /// SnippetsService.shared.list 仍含（不删）→ handleDeleteResponse(.alertFirstButtonReturn, ...)（确认）
     /// → list 不含（删）。
@@ -235,10 +216,8 @@ final class SnipAppKitAcceptanceTests: XCTestCase {
         let beforeList = service.list()
         XCTAssertTrue(beforeList.contains(where: { $0.keyword == keyword }),
             "AC-CRUD-03 fixture 失败：add 后 SnippetsService.shared.list 应含 keyword「\(keyword)」")
-        // 磁盘 source-of-truth（HOME 重定向生效则 tempSnippetsFile 有数据；不生效则读真实路径，
-        // 但 keyword 唯一前缀隔离仍可断言「含」）。
+        // 磁盘 source-of-truth：共享实例已指向临时文件，磁盘上应能读到这条 fixture。
         let beforeDisk = readDiskSnippets()
-        // 磁盘断言为软证据（HOME 重定向不生效时磁盘文件可能是真实用户数据，不强制含本 keyword）。
 
         // 切片 1：presentDeleteAlert seam 验 NSAlert 构造（按钮文案 + messageText 含 keyword，不 runModal）。
         let alert = SnipPanelVC.presentDeleteAlert(for: item)
@@ -281,16 +260,15 @@ final class SnipAppKitAcceptanceTests: XCTestCase {
             但实际仍含（未删）。确认按钮未触发真删 / delete 调用丢失。
             """)
 
-        // 磁盘 source-of-truth 兜底（HOME 重定向生效时强断言；不生效则软断言）。
+        // 磁盘 source-of-truth：确认删除后磁盘上也不应再有这条 fixture。
+        XCTAssertTrue(beforeDisk.contains(where: { $0.keyword == keyword }),
+            "AC-CRUD-03 fixture 失败：add 后临时片段文件应含 keyword「\(keyword)」")
         let afterConfirmDisk = readDiskSnippets()
-        // 若 beforeDisk 含本 keyword（HOME 重定向生效，磁盘 = tempSnippetsFile），则强断言已删。
-        if beforeDisk.contains(where: { $0.keyword == keyword }) {
-            XCTAssertFalse(afterConfirmDisk.contains(where: { $0.keyword == keyword }),
-                """
-                AC-CRUD-03 磁盘违反：确认删除后磁盘 snippets.json（\(tempSnippetsFile.path)）
-                应不含 keyword「\(keyword)」（已删），但实际仍含。save 未落盘 / 删除未持久化。
-                """)
-        }
+        XCTAssertFalse(afterConfirmDisk.contains(where: { $0.keyword == keyword }),
+            """
+            AC-CRUD-03 磁盘违反：确认删除后磁盘 snippets.json（\(tempSnippetsFile.path)）
+            应不含 keyword「\(keyword)」（已删），但实际仍含。save 未落盘 / 删除未持久化。
+            """)
         // tearDown 会再次清理 keyword（幂等兜底）。
     }
 }

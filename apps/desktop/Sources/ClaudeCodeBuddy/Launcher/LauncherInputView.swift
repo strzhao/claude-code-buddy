@@ -33,6 +33,11 @@ struct LauncherInputView: View {
         !outputBuffer.isEmpty || errorOutput != nil || resultImage != nil || card != nil || !pluginCandidates.isEmpty
     }
 
+    /// 当前输出是否按原文显示：由产生它的插件是否声明 plainOutput 决定（见 PluginManifest.rendersPlainOutput）。
+    private var showsPlainOutput: Bool {
+        callbackManifest?.rendersPlainOutput == true
+    }
+
     /// 统一混排候选区（D6：单列表，app + 内置 + 社区插件同一列表）是否显示：
     /// safe period 且无结果展示；C-PARAM-ISOLATE：参数态（lockedCommand != nil）隐藏。
     private var showInstantCandidates: Bool {
@@ -170,8 +175,10 @@ struct LauncherInputView: View {
                                 resultImageCard(image: img)
                             }
                             if !outputBuffer.isEmpty {
-                                Text(MarkdownRenderer.render(outputBuffer))
-                                    .font(LauncherTheme.outputBody)
+                                // 插件声明了 plainOutput 时按原文显示（等宽字体、不解析 Markdown），
+                                // 面板里看到的和复制到的内容一致；其余输出照常按 Markdown 渲染。
+                                Text(showsPlainOutput ? AttributedString(outputBuffer) : MarkdownRenderer.render(outputBuffer))
+                                    .font(showsPlainOutput ? LauncherTheme.outputMono : LauncherTheme.outputBody)
                                     .foregroundStyle(LauncherTheme.ink)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)

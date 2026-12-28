@@ -306,7 +306,7 @@ final class ToolsManifestAcceptanceTests: XCTestCase {
         let (tools, _, _) = await fetchTools()
         let names = tools.compactMap { $0["name"] as? String }
         let builtinIds: Set<String> = ["calculator", "paste", "screenshot", "app-launcher", "system-command",
-                                       "app_launcher", "system_command"]  // 容 kebab/snake 变体
+                                       "app_launcher", "system_command", "snippets"]  // 容 kebab/snake 变体
         let leaked = names.filter { builtinIds.contains($0.lowercased()) }
         XCTAssertTrue(leaked.isEmpty,
                       "场景 1.P4 / C-NO-BUILTIN: 五内置不得出现在 manifest，泄漏: \(leaked)")

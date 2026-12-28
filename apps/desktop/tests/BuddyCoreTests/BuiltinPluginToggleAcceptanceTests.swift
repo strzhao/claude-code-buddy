@@ -70,16 +70,18 @@ final class BuiltinPluginToggleAcceptanceTests: XCTestCase {
         BuiltinPluginEnabledStore.shared
     }
 
-    // MARK: - 场景 1.P1 + 1.P2: registry 含全部内置插件 id（5 个）且每个含非空 summary
+    // MARK: - 场景 1.P1 + 1.P2: registry 含全部内置插件 id（6 个）且每个含非空 summary
 
-    /// 契约 C2 + 场景 1.P1: registry 含全部内置插件 id（5 个：system-command/calculator/paste/app-launcher/screenshot）。
+    /// 契约 C2 + 场景 1.P1: registry 含全部内置插件 id（6 个：system-command/calculator/paste/app-launcher/screenshot，
+    /// 以及 2026-12-25 新增的片段即时候选 snippets）。
     func test_AT01_registryContainsAllBuiltinPluginIds() async {
         let registry = BuiltinPluginRegistry.shared
         let ids = Set(registry.plugins.map(\.id))
-        // 场景 1.P1 assert: registry 含全部 5 个内置插件 id（screenshot 为本轮新增内置插件）
-        let expected: Set<String> = ["system-command", "calculator", "paste", "app-launcher", "screenshot"]
+        // 场景 1.P1 assert: registry 含全部 6 个内置插件 id（screenshot 为本轮新增内置插件，
+        // snippets 为片段即时候选，设置页不单独列出但同样注册在表里）
+        let expected: Set<String> = ["system-command", "calculator", "paste", "app-launcher", "screenshot", "snippets"]
         XCTAssertEqual(ids, expected,
-                       "registry 必须注册全部 5 个内置插件，实际: \(ids.sorted())")
+                       "registry 必须注册全部 6 个内置插件，实际: \(ids.sorted())")
     }
 
     /// 契约 C2 + 场景 1.P2: 每个 plugin 对象含非空 summary。

@@ -82,16 +82,23 @@ struct LauncherPluginCandidateRow: View {
     let isSelected: Bool
 
     var body: some View {
+        // 标题和预览都只占一行：预览是多行内容（如 JSON）时不再折成两行挤在 44pt 的行高里。
+        // 标题的布局优先级更高，空间不够时先截断预览。
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(candidate.title)
                 .font(LauncherTheme.bodyText)
                 .foregroundStyle(LauncherTheme.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
             if let sub = candidate.subtitle {
                 Text(sub)
                     .font(LauncherTheme.footerMono)
                     .foregroundStyle(LauncherTheme.smoke)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, LauncherConstants.inputPaddingH)
         .frame(height: LauncherConstants.candidateRowHeight)

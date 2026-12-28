@@ -1,3 +1,33 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# 依赖版本覆盖：把间接依赖里有高危通告的版本顶到已修复的版本。
+# pnpm 10 只认这里的 overrides，package.json 里的 pnpm 字段已不再读取（2026-12-28 搬到这里）。
+# 上限写死在大版本以内，避免把间接依赖顶到另一个大版本。
+overrides:
+  "brace-expansion@<2": "^1.1.20"
+  "brace-expansion@>=2 <5": "^2.1.6"
+  "brace-expansion@>=5": "^5.0.11"
+  browserslist: "^4.28.7"
+  fast-uri: "^3.1.7"
+  "ip-address": "^10.3.1"
+  "js-yaml@<4": "^3.15.1"
+  "js-yaml@>=4": "^4.3.1"
+  "nanoid@<4": "^3.3.18"
+  "nanoid@>=4": "^5.1.16"
+  postcss: "^8.5.18"
+  tmp: ">=0.2.6"
+  undici: "^7.30.1"
+  "cross-spawn@>=7 <8": "^7.1.1"
+  "@xmldom/xmldom@>=0.7 <0.9": "^0.8.15"
+  "ws@<8": "^7.5.14"
+  "ws@>=8 <9": "^8.23.0"
+  "parse5@>=7 <9": "^8.1.1"
+  "body-parser@>=1 <2": "^1.20.9"
+  compression: "^1.8.2"
+  "proxy-addr@>=2 <3": "^2.0.8"
+  "basic-ftp@>=5 <7": "^6.2.1"
+  "source-map-js@>=1 <2": "^1.2.2"
+  "es-toolkit@>=1 <2": "^1.53.1"
+  "zod@>=3 <4": "^4.6.6"

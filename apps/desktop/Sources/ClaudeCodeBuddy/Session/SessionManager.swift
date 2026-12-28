@@ -191,8 +191,8 @@ class SessionManager {
 
     // MARK: - Label Generation
 
-    private func generateLabel(from cwd: String?) -> String {
-        guard let cwd = cwd else { return "claude" }
+    private func generateLabel(from cwd: String?, source: String = "claude") -> String {
+        guard let cwd = cwd else { return source }
         let base = (cwd as NSString).lastPathComponent
         let existing = sessions.values.filter { $0.label == base }.count
         return existing > 0 ? "\(base)②" : base
@@ -225,7 +225,9 @@ class SessionManager {
                 "hex": info.color.hex,
                 "label": info.label,
                 // C-INSPECT-FIELD：`buddy status` 行 headless 标记的数据源
-                "headless": info.isHeadless ? "yes" : "no"
+                "headless": info.isHeadless ? "yes" : "no",
+                "hidden": info.isCatHidden ? "yes" : "no",
+                "source": info.source
             ]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else { return }
@@ -288,8 +290,9 @@ class SessionManager {
         default:
             // Create session on first message
             if sessions[sessionId] == nil {
+                let source = message.source ?? "claude"
                 let color = assignColor()
-                let label = generateLabel(from: message.cwd)
+                let label = generateLabel(from: message.cwd, source: source)
                 let info = SessionInfo(
                     sessionId: sessionId,
                     label: label,
@@ -302,21 +305,24 @@ class SessionManager {
                     state: message.entityState ?? .idle,
                     lastActivity: Date(),
                     toolDescription: message.description,
-                    model: nil,
-                    startedAt: nil,
+                    model: message.model,
+                    startedAt: source == "claude" ? nil : Date(),
                     totalTokens: 0,
-                    toolCallCount: 0
+                    toolCallCount: 0,
+                    source: source,
+                    transcriptPath: message.transcriptPath
                 )
                 sessions[sessionId] = info
                 BuddyLogger.shared.info("session started", subsystem: "session", meta: [
                     "session_id": sessionId,
                     "label": label,
                     "cwd": message.cwd ?? "",
+                    "source": source,
                 ])
 
                 eventStore.record(StoredEvent(
                     timestamp: Date(), type: "session_started", sessionId: sessionId,
-                    details: ["label": label, "color": "\(color)", "cwd": message.cwd ?? ""]
+                    details: ["label": label, "color": "\(color)", "cwd": message.cwd ?? "", "source": source]
                 ))
 
                 // C-HEADLESS-NO-TERMINAL（创建分支）：terminal_id 不直接存储，暂存待判型；
@@ -328,9 +334,9 @@ class SessionManager {
                 // 旧 `activeCatCount < 8` 上屏门禁删除（C-NO-CAP）。
                 // 上屏改由判型结果驱动：pending 期间不上猫（防闪猫，C-HEADLESS-NOCAT），
                 // 检测链落定后按类型处置（见 applyHeadlessDetection）。
-                scheduleHeadlessDetection(for: sessionId)
+                scheduleHeadlessDetection(for: sessionId, initialPid: message.pid, source: source)
                 writeColorFile()
-                if let pid = info.pid {
+                if source == "claude", let pid = info.pid {
                     sessions[sessionId]?.startedAt = TranscriptReader.readStartedAt(pid: pid)
                 }
             } else {
@@ -338,6 +344,12 @@ class SessionManager {
                 enrichCwd(for: sessionId, from: message)
                 if sessions[sessionId]?.pid == nil, let pid = message.pid {
                     sessions[sessionId]?.pid = pid
+                }
+                if sessions[sessionId]?.transcriptPath == nil, let tp = message.transcriptPath {
+                    sessions[sessionId]?.transcriptPath = tp
+                }
+                if let model = message.model, !model.isEmpty {
+                    sessions[sessionId]?.model = model
                 }
                 // C-HEADLESS-NO-TERMINAL（更新分支，dual-path 双堵）：
                 // 仅 interactive 会话存储并触发 tab title；pending 暂存；headless 一律不存储。
@@ -370,11 +382,12 @@ class SessionManager {
 
                 scene.updateCatState(sessionId: sessionId, state: catState(from: entityState), toolDescription: desc)
                 // Publish to EventBus for future subscribers
-                // isHeadless 供 NotificationManager/SoundManager 过滤（C-NO-NOTIFY：后台任务不产生主动提醒）
+                // isHeadless / isCatHidden 供 NotificationManager/SoundManager 过滤（C-NO-NOTIFY）
                 EventBus.shared.stateChanged.send(StateChangeEvent(
                     sessionId: sessionId, newState: entityState, toolDescription: desc,
                     label: sessions[sessionId]?.label,
-                    isHeadless: sessions[sessionId]?.isHeadless ?? false
+                    isHeadless: sessions[sessionId]?.isHeadless ?? false,
+                    isCatHidden: sessions[sessionId]?.isCatHidden ?? false
                 ))
             }
 
@@ -383,8 +396,9 @@ class SessionManager {
                 sessions[sessionId]?.toolCallCount += 1
             }
 
-            // Food spawn trigger on toolEnd
-            if message.event == .toolEnd {
+            // Food spawn trigger on toolEnd (skip when cat is hidden or headless)
+            if message.event == .toolEnd,
+               !(sessions[sessionId]?.isMuted ?? false) {
                 let roll = Float.random(in: 0..<1)
                 if roll < FoodManager.toolEndSpawnProbability {
                     let catX = scene.catPosition(for: sessionId)
@@ -400,6 +414,46 @@ class SessionManager {
         onSessionsChanged?(Array(sessions.values))
 
         scheduleTranscriptScan()
+    }
+
+    // MARK: - Per-Session Cat Visibility
+
+    /// 切换单个会话的小猫咪显隐状态（隐藏时移出屏幕且静音通知/提示音；恢复时按当前状态重新上屏）。
+    /// headless 会话本身无猫，返回 false。
+    @discardableResult
+    func setCatHidden(_ hidden: Bool, for sessionId: String) -> Bool {
+        guard var info = sessions[sessionId], !info.isHeadless else { return false }
+        if info.isCatHidden == hidden { return true }
+
+        info.isCatHidden = hidden
+        sessions[sessionId] = info
+
+        if hidden {
+            scene.removeCat(sessionId: sessionId)
+        } else if info.headlessState == .interactive {
+            scene.addCat(info: info)
+            scene.updateCatState(
+                sessionId: sessionId,
+                state: catState(from: info.state),
+                toolDescription: info.toolDescription
+            )
+        }
+
+        BuddyLogger.shared.info(hidden ? "session cat hidden" : "session cat shown", subsystem: "session", meta: [
+            "session_id": sessionId,
+            "label": info.label,
+        ])
+        eventStore.record(StoredEvent(
+            timestamp: Date(),
+            type: hidden ? "cat_hidden" : "cat_shown",
+            sessionId: sessionId,
+            details: ["label": info.label]
+        ))
+
+        onSessionCountChanged?(scene.activeCatCount)
+        onSessionsChanged?(Array(sessions.values))
+        writeColorFile()
+        return true
     }
 
     // MARK: - Transcript Scan（C-TRANSCRIPT-INCREMENTAL）
@@ -418,9 +472,15 @@ class SessionManager {
 
         var jobs: [TranscriptScanJob] = []
         for (sessionId, info) in sessions {
-            guard let cwd = info.cwd else { continue }
-            let path = TranscriptReader.transcriptPath(
-                cwd: cwd, sessionId: info.sessionId, projectsRoot: transcriptProjectsRoot)
+            let path: String
+            if let explicitPath = info.transcriptPath, !explicitPath.isEmpty {
+                path = explicitPath
+            } else if let cwd = info.cwd {
+                path = TranscriptReader.transcriptPath(
+                    cwd: cwd, sessionId: info.sessionId, projectsRoot: transcriptProjectsRoot)
+            } else {
+                continue
+            }
             guard let size = TranscriptReader.fileSize(path: path) else { continue }
             let cursor = transcriptCursors[sessionId] ?? TranscriptScanCursor()
             if size == cursor.consumedSize { continue }
@@ -475,15 +535,27 @@ class SessionManager {
         case dead(pid: Int?, procStart: String?)
     }
 
-    /// 新会话判型链（后台执行）：注册表反查 pid（内部带 0.5s×4 重试）→ ps argv 判型 →
-    /// 主线程落定。resolve 失败（文件缺失/无 pid）→ fail-open interactive。
+    /// 新会话判型链（后台执行）：
+    /// - Claude 来源：注册表反查 pid（内部带 0.5s×4 重试）→ ps argv 判型 → 主线程落定。
+    /// - 非 Claude 来源（如 agy）：若 hook 已传入 pid 直接 ps argv 判型（避免无意义扫 ~/.claude/sessions 卡 2s），
+    ///   无 pid 则直接 fail-open interactive。
     /// 每 session 至多检测一次，结果缓存于 SessionInfo.headlessState。
-    private func scheduleHeadlessDetection(for sessionId: String) {
+    private func scheduleHeadlessDetection(for sessionId: String, initialPid: Int? = nil, source: String = "claude") {
         let resolver = headlessResolver
         let checker = headlessChecker
         headlessDetectionsInFlight += 1
         Task.detached { [weak self] in
-            guard let entry = await resolver.resolveEntry(pidFor: sessionId) else {
+            let entry: HeadlessRegistryEntry?
+            if source != "claude" {
+                if let pid = initialPid {
+                    entry = HeadlessRegistryEntry(pid: pid, procStart: checker.processStartTime(pid: pid))
+                } else {
+                    entry = nil
+                }
+            } else {
+                entry = await resolver.resolveEntry(pidFor: sessionId)
+            }
+            guard let entry else {
                 // 注册表文件缺失/无 pid → fail-open 非 headless（CLI/调试会话同路径）
                 self?.finishHeadlessDetection(
                     sessionId: sessionId, outcome: .interactive(pid: nil, procStart: nil))
@@ -538,13 +610,14 @@ class SessionManager {
             if info.pid == nil { info.pid = pid }
             if info.procStart == nil { info.procStart = procStart }
             sessions[sessionId] = info
-            // 交互会话（含 fail-open）上屏；补放 pending 期间错过的状态迁移
-            // （handle() 时猫不存在，updateCatState 是 no-op）
-            scene.addCat(info: info)
-            scene.updateCatState(
-                sessionId: sessionId,
-                state: catState(from: info.state),
-                toolDescription: info.toolDescription)
+            // 交互会话（含 fail-open）上屏；若检测期间用户已手动隐藏则不上屏
+            if !info.isCatHidden {
+                scene.addCat(info: info)
+                scene.updateCatState(
+                    sessionId: sessionId,
+                    state: catState(from: info.state),
+                    toolDescription: info.toolDescription)
+            }
             // 暂存的 terminal_id 应用并触发 tab title（C-HEADLESS-NO-TERMINAL 唯一放行点）
             if let tid = pendingTerminalIds.removeValue(forKey: sessionId), info.terminalId == nil {
                 sessions[sessionId]?.terminalId = tid
@@ -609,6 +682,11 @@ class SessionManager {
                 if isHeadlessProcessDead(session) {
                     toRemove.append(sessionId)
                 }
+                continue
+            }
+            // 非 Claude 来源（如 agy cli）无 SessionEnd hook：只要已拿到 pid 且进程已退出，立即清理
+            if session.source != "claude", session.pid != nil, isHeadlessProcessDead(session) {
+                toRemove.append(sessionId)
                 continue
             }
             let elapsed = now.timeIntervalSince(session.lastActivity)

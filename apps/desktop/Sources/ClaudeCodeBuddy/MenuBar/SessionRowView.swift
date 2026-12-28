@@ -1,17 +1,22 @@
 import AppKit
 
-class SessionRowView: NSView {
+class SessionRowView: NSView, NSGestureRecognizerDelegate {
 
     var onClick: (() -> Void)?
+    var onToggleHideCat: (() -> Void)?
 
     /// C-POPOVER-GROUP：后台任务行标记（测试断言用）
     let isHeadlessRow: Bool
+    /// 当前会话猫咪是否处于手动隐藏状态（测试断言用）
+    let isCatHidden: Bool
 
     private let hoverBackground = NSView()
+    private var hideCatButton: NSButton?
 
     init(session: SessionInfo) {
         let isHeadless = session.isHeadless
         self.isHeadlessRow = isHeadless
+        self.isCatHidden = session.isCatHidden
 
         super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 76))
 
@@ -57,6 +62,10 @@ class SessionRowView: NSView {
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
+        if session.isCatHidden {
+            leadingIcon.alphaValue = 0.45
+            label.alphaValue = 0.6
+        }
         addSubview(label)
 
         // State badge with semantic color
@@ -74,6 +83,22 @@ class SessionRowView: NSView {
         state.setContentHuggingPriority(.required, for: .horizontal)
         state.translatesAutoresizingMaskIntoConstraints = false
         addSubview(state)
+
+        // Per-session hide/show cat button (interactive rows only)
+        if !isHeadless {
+            let symbolName = session.isCatHidden ? "eye.slash" : "eye"
+            let accessibilityDesc = session.isCatHidden ? "显示小猫咪" : "隐藏小猫咪"
+            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDesc)
+            let button = NSButton(image: img ?? NSImage(), target: self, action: #selector(handleToggleHideCat))
+            button.isBordered = false
+            button.bezelStyle = .inline
+            button.contentTintColor = session.isCatHidden ? .secondaryLabelColor : .tertiaryLabelColor
+            button.toolTip = session.isCatHidden ? "显示小猫咪并恢复提醒" : "隐藏小猫咪并静音"
+            button.setAccessibilityIdentifier("toggle-hide-cat-\(session.sessionId)")
+            button.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(button)
+            self.hideCatButton = button
+        }
 
         // CWD with smart abbreviation
         let displayCwd: String
@@ -123,7 +148,6 @@ class SessionRowView: NSView {
             label.trailingAnchor.constraint(lessThanOrEqualTo: state.leadingAnchor, constant: -8),
 
             // State badge (first line, right, baseline-aligned)
-            state.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             state.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor),
 
             // CWD (second line)
@@ -137,9 +161,22 @@ class SessionRowView: NSView {
             stats.topAnchor.constraint(equalTo: cwd.bottomAnchor, constant: 2),
         ])
 
+        if let hideBtn = hideCatButton {
+            NSLayoutConstraint.activate([
+                hideBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+                hideBtn.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+                hideBtn.widthAnchor.constraint(equalToConstant: 20),
+                hideBtn.heightAnchor.constraint(equalToConstant: 18),
+                state.trailingAnchor.constraint(equalTo: hideBtn.leadingAnchor, constant: -6),
+            ])
+        } else {
+            state.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16).isActive = true
+        }
+
         // Click gesture（C-HEADLESS-NO-TERMINAL：后台行无终端可跳，不挂点击手势）
         if !isHeadless {
             let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick))
+            click.delegate = self
             addGestureRecognizer(click)
         }
     }
@@ -149,6 +186,21 @@ class SessionRowView: NSView {
     /// 测试 hook：直接走点击处理链路（NSClickGestureRecognizer 无法编程触发）
     func testHook_handleClick() {
         handleClick()
+    }
+
+    /// 测试 hook：直接触发眼睛按钮切换隐藏小猫咪
+    func testHook_toggleHideCat() {
+        handleToggleHideCat()
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: NSGestureRecognizer) -> Bool {
+        if let hideBtn = hideCatButton {
+            let loc = gestureRecognizer.location(in: self)
+            if hideBtn.frame.insetBy(dx: -4, dy: -4).contains(loc) {
+                return false
+            }
+        }
+        return true
     }
 
     private static func buildStatsText(session: SessionInfo) -> String {
@@ -197,6 +249,10 @@ class SessionRowView: NSView {
 
     @objc private func handleClick() {
         onClick?()
+    }
+
+    @objc private func handleToggleHideCat() {
+        onToggleHideCat?()
     }
 
     // Hover highlight

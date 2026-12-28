@@ -18,6 +18,12 @@ struct SessionInfo {
     var procStart: String?
     /// 后台任务判型状态（检测链落定后缓存，每 session 至多检测一次）
     var headlessState: HeadlessCheckState = .pending
+    /// 用户是否手动隐藏该会话的小猫咪（隐藏后不在屏幕渲染，且通知/提示音静音；仍保留在 popover 可点击跳终端）
+    var isCatHidden: Bool = false
+    /// 会话来源客户端（默认 "claude"，agy cli 为 "agy"）
+    var source: String = "claude"
+    /// 显式传入的 transcript 文件路径（如 agy cli 直接提供 transcriptPath；为 nil 时按 Claude 路径规则推导）
+    var transcriptPath: String?
 }
 
 /// 后台任务判型状态（C-HEADLESS-DETECT）。
@@ -33,4 +39,6 @@ enum HeadlessCheckState: Equatable, Sendable {
 extension SessionInfo {
     /// 是否后台任务（C-POPOVER-GROUP 分组依据 / C-INSPECT-FIELD `is_headless`）
     var isHeadless: Bool { headlessState == .headless }
+    /// 是否静音（后台任务或用户手动隐藏小猫咪时，不弹系统通知、不出提示音）
+    var isMuted: Bool { isHeadless || isCatHidden }
 }

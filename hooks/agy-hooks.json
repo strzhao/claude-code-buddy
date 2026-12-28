@@ -1,0 +1,49 @@
+{
+  "claude-code-buddy": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "~/.buddy/hooks/agy-buddy-hook.sh",
+        "timeout": 2
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "~/.buddy/hooks/agy-buddy-hook.sh",
+        "timeout": 2
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.buddy/hooks/agy-buddy-hook.sh",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.buddy/hooks/agy-buddy-hook.sh",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "~/.buddy/hooks/agy-buddy-hook.sh",
+        "timeout": 2
+      }
+    ]
+  }
+}

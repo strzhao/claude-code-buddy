@@ -45,6 +45,8 @@ enum TranscriptReader {
     /// 顶层 `"type"` 排在 `message` 对象之后，只能整行搜索。命中的行仍做完整 JSON 解析并按
     /// type 二次过滤，所以 tool_result 正文里出现同样字面量只是多解析一行，不影响结果
     private static let assistantMarker: StaticString = "\"type\":\"assistant\""
+    /// agy cli transcript 的模型响应行标记（顶层 `"type":"PLANNER_RESPONSE"`）
+    private static let plannerResponseMarker: StaticString = "\"type\":\"PLANNER_RESPONSE\""
     private static let newline: UInt8 = 0x0A
     private static let quote: UInt8 = 0x22
 
@@ -161,18 +163,18 @@ enum TranscriptReader {
               let newlinePtr = memchr(base + lineStart, Int32(newline), bytes.count - lineStart) {
             let newlineOffset = base.distance(to: UnsafeRawPointer(newlinePtr))
             let line = UnsafeRawBufferPointer(rebasing: bytes[lineStart..<newlineOffset])
-            if containsAssistantMarker(line) {
-                stats += parseAssistantLine(dataCopy(line))
+            if containsRelevantMarker(line) {
+                stats += parseRelevantLine(dataCopy(line))
             }
             lineStart = newlineOffset + 1
         }
         return lineStart
     }
 
-    /// 尾部未终止行：有 assistant 标记才解析
+    /// 尾部未终止行：有模型响应标记才解析
     private static func parseTail(_ tail: UnsafeRawBufferPointer) -> TranscriptStats {
-        guard !tail.isEmpty, containsAssistantMarker(tail) else { return .empty }
-        return parseAssistantLine(dataCopy(tail))
+        guard !tail.isEmpty, containsRelevantMarker(tail) else { return .empty }
+        return parseRelevantLine(dataCopy(tail))
     }
 
     private static func parseTail(_ tail: Data) -> TranscriptStats {
@@ -181,44 +183,62 @@ enum TranscriptReader {
         }
     }
 
-    /// 把已经命中标记的行交给 JSONSerialization，并按顶层 type 二次过滤
-    /// （tool_result 里嵌一个真的 `{"type":"assistant"}` 对象也会走到这里）
-    private static func parseAssistantLine(_ line: Data) -> TranscriptStats {
+    /// 把已经命中标记的行交给 JSONSerialization，并按顶层 type 二次过滤：
+    /// - Claude Code：`type == "assistant"` + `message.{model, usage}`
+    /// - agy cli：`type == "PLANNER_RESPONSE"` + 顶层 `{model, input_tokens, output_tokens, cache_read_tokens}`
+    private static func parseRelevantLine(_ line: Data) -> TranscriptStats {
         guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              (json["type"] as? String) == "assistant",
-              let message = json["message"] as? [String: Any] else {
+              let type = json["type"] as? String else {
             return .empty
         }
-        var stats = TranscriptStats.empty
-        if let model = message["model"] as? String {
-            stats.model = model
+        if type == "assistant", let message = json["message"] as? [String: Any] {
+            var stats = TranscriptStats.empty
+            if let model = message["model"] as? String {
+                stats.model = model
+            }
+            if let usage = message["usage"] as? [String: Any] {
+                let input = usage["input_tokens"] as? Int ?? 0
+                let output = usage["output_tokens"] as? Int ?? 0
+                let cacheRead = usage["cache_read_input_tokens"] as? Int ?? 0
+                let cacheCreate = usage["cache_creation_input_tokens"] as? Int ?? 0
+                stats.totalTokens = input + output + cacheRead + cacheCreate
+            }
+            return stats
         }
-        if let usage = message["usage"] as? [String: Any] {
-            let input = usage["input_tokens"] as? Int ?? 0
-            let output = usage["output_tokens"] as? Int ?? 0
-            let cacheRead = usage["cache_read_input_tokens"] as? Int ?? 0
-            let cacheCreate = usage["cache_creation_input_tokens"] as? Int ?? 0
-            stats.totalTokens = input + output + cacheRead + cacheCreate
+        if type == "PLANNER_RESPONSE" {
+            var stats = TranscriptStats.empty
+            if let model = json["model"] as? String, !model.isEmpty {
+                stats.model = model
+            }
+            let input = json["input_tokens"] as? Int ?? 0
+            let output = json["output_tokens"] as? Int ?? 0
+            let cacheRead = json["cache_read_tokens"] as? Int ?? 0
+            stats.totalTokens = input + output + cacheRead
+            return stats
         }
-        return stats
+        return .empty
     }
 
     /// 字节级搜索 assistant 标记：memchr 定位首字节 `"` 再比对整段，不经过 Swift 字符串
     static func containsAssistantMarker(_ line: Data) -> Bool {
         line.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
-            containsAssistantMarker(raw)
+            containsMarker(assistantMarker, in: raw)
         }
     }
 
-    private static func containsAssistantMarker(_ line: UnsafeRawBufferPointer) -> Bool {
-        let markerLength = assistantMarker.utf8CodeUnitCount
+    private static func containsRelevantMarker(_ line: UnsafeRawBufferPointer) -> Bool {
+        containsMarker(assistantMarker, in: line) || containsMarker(plannerResponseMarker, in: line)
+    }
+
+    private static func containsMarker(_ marker: StaticString, in line: UnsafeRawBufferPointer) -> Bool {
+        let markerLength = marker.utf8CodeUnitCount
         // 标记起点允许出现的最后位置（不含）：之后剩余字节不足以放下整个标记
         let lastStart = line.count - markerLength + 1
         guard let base = line.baseAddress, lastStart > 0 else { return false }
         var searchFrom = 0
         while searchFrom < lastStart,
               let candidate = memchr(base + searchFrom, Int32(quote), lastStart - searchFrom) {
-            if memcmp(candidate, assistantMarker.utf8Start, markerLength) == 0 {
+            if memcmp(candidate, marker.utf8Start, markerLength) == 0 {
                 return true
             }
             searchFrom = base.distance(to: UnsafeRawPointer(candidate)) + 1

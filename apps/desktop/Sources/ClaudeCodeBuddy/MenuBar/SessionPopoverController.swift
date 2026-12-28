@@ -26,6 +26,7 @@ class SessionPopoverController: NSViewController {
     private let emptyStateLabel = NSTextField(labelWithString: "No active sessions")
 
     var onSessionClicked: ((SessionInfo) -> Void)?
+    var onToggleHideCat: ((SessionInfo) -> Void)?
     var onQuit: (() -> Void)?
     var onSettings: (() -> Void)?
 
@@ -180,6 +181,9 @@ class SessionPopoverController: NSViewController {
         if clickable {
             row.onClick = { [weak self] in
                 self?.onSessionClicked?(session)
+            }
+            row.onToggleHideCat = { [weak self] in
+                self?.onToggleHideCat?(session)
             }
         } else {
             row.onClick = nil   // C-HEADLESS-NO-TERMINAL：后台行点击不跳转（行内也无点击手势）

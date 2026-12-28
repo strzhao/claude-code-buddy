@@ -320,6 +320,10 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let adapters = self?.terminalAdapters else { return }
             for adapter in adapters where adapter.activateTab(for: session) { break }
         }
+
+        popoverController.onToggleHideCat = { [weak self] session in
+            self?.sessionManager?.setCatHidden(!session.isCatHidden, for: session.sessionId)
+        }
     }
 
     // MARK: - NSPopoverDelegate
@@ -367,7 +371,7 @@ public class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         manager.onSessionsChanged = { [weak self] sessions in
             self?.scene?.updateSessionsCache(sessions)
-            let activeSessions = sessions.filter { $0.state != .idle && $0.state != .eating }
+            let activeSessions = sessions.filter { $0.state != .idle && $0.state != .eating && !$0.isCatHidden }
             self?.menuBarAnimator?.updateActiveCatCount(activeSessions.count)
             DispatchQueue.main.async {
                 self?.popoverController.updateSessions(sessions)

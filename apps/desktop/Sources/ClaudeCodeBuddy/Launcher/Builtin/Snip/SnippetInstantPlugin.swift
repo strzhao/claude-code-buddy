@@ -53,8 +53,8 @@ final class SnippetInstantPlugin: BuiltinPlugin {
 
     // MARK: - 依赖（测试 seam）
 
-    /// 测试注入的片段库；nil 表示每次使用时取当时的 `SnippetsService.shared`
-    ///（不在这里固定引用，测试替换 .shared 后才能生效）。
+    /// 测试注入的片段库。为 nil 时不在这里固定引用，每次使用时才取 `SnippetsService.shared`，
+    /// 这样测试替换 .shared 之后能立即生效。
     private let injectedService: SnippetsService?
     private let copyService: CopyService
     private let isSnipEnabled: () -> Bool

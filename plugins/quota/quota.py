@@ -4,7 +4,7 @@
 
 数据流：stdin PluginInput JSON → 读 ~/.cc-switch/cc-switch.db（read-only）
 → 域名分类（kimi / GLM）→ (kind, token) 去重 + 可选本机 Antigravity CLI（agy usage --json）
-→ 并发 fetch 各家 quota → 解析双窗（5h 滚动 / 周窗）→ stdout 文本 + BUDDY_OUTPUT_CARD。
+→ 并发 fetch 各家 quota → 解析双窗（5h 滚动 / 周或月窗）→ stdout 文本 + BUDDY_OUTPUT_CARD。
 
 协议语义 1:1 移植自 gcli（~/workspace/honeydo/packages/gcli/src/cli.ts:548-820）：
 kimi  GET {domain}/coding/v1/usages            Authorization: Bearer <token>
@@ -159,33 +159,56 @@ def _kimi_window(detail):
     return (int(math.floor(used / limit * 100)), reset_iso)
 
 
+def _kimi_ratio_window(detail):
+    """新套餐 ratio 窗口：used_ratio × 100 四舍五入；reset_time 为 ISO。"""
+    if not isinstance(detail, dict):
+        return None
+    ratio = _to_num(detail.get("used_ratio"))
+    reset_iso = _to_reset_iso(detail.get("reset_time"))
+    if ratio is None or ratio < 0 or reset_iso is None:
+        return None
+    return (int(math.floor(ratio * 100 + 0.5)), reset_iso)
+
+
 def parse_kimi_usages(body):
-    """kimi /coding/v1/usages：limits[] 中 duration==300 且 MINUTE → 5h 短窗；
-    顶层 usage → 周窗。畸形 → 缺窗口。返回 {"short": (pct, iso)|缺, "weekly": ...}。
+    """kimi /coding/v1/usages：新套餐优先 usages.limit_5h + limit_month_total；
+    旧套餐回退 limits[] 300min + 顶层 usage 周窗。limit_month_code 仅为总池拆分。
+    畸形 → 缺窗口。返回 {"short": (pct, iso)|缺, "monthly"/"weekly": ...}。
     """
     out = {}
     if not isinstance(body, dict):
         return out
-    limits = body.get("limits")
-    if not isinstance(limits, list):
-        limits = []
-    for item in limits:
-        if not isinstance(item, dict):
-            continue
-        window = item.get("window")
-        if not isinstance(window, dict):
-            continue
-        if _to_num(window.get("duration")) != 300:
-            continue
-        unit = window.get("timeUnit")
-        if not isinstance(unit, str) or "MINUTE" not in unit:
-            continue
-        win = _kimi_window(item.get("detail"))
-        if win is not None:
-            out["short"] = win
-    weekly = _kimi_window(body.get("usage"))
-    if weekly is not None:
-        out["weekly"] = weekly
+    ratios = body.get("usages")
+    if not isinstance(ratios, dict):
+        ratios = {}
+    short = _kimi_ratio_window(ratios.get("limit_5h"))
+    if short is not None:
+        out["short"] = short
+    else:
+        limits = body.get("limits")
+        if not isinstance(limits, list):
+            limits = []
+        for item in limits:
+            if not isinstance(item, dict):
+                continue
+            window = item.get("window")
+            if not isinstance(window, dict):
+                continue
+            if _to_num(window.get("duration")) != 300:
+                continue
+            unit = window.get("timeUnit")
+            if not isinstance(unit, str) or "MINUTE" not in unit:
+                continue
+            win = _kimi_window(item.get("detail"))
+            if win is not None:
+                out["short"] = win
+    monthly = _kimi_ratio_window(ratios.get("limit_month_total"))
+    if monthly is not None:
+        out["monthly"] = monthly
+    else:
+        weekly = _kimi_window(body.get("usage"))
+        if weekly is not None:
+            out["weekly"] = weekly
     return out
 
 
@@ -516,6 +539,13 @@ def fetch_all(targets, agy_bin=None):
         return outcomes, agy_results
 
 
+def _long_window(wins):
+    """长窗统一出口：Kimi 新月度总池优先，其余provider/旧套餐用周窗。"""
+    if wins.get("monthly") is not None:
+        return ("月窗", wins["monthly"])
+    return ("周窗", wins.get("weekly"))
+
+
 def level_dot(pcts):
     """双窗最大 pct → 状态点：≥85 🔴 / ≥60 🟡 / 其余 🟢；无数据 🟡（未知）。"""
     if not pcts:
@@ -553,12 +583,13 @@ def render_report(results, now_ms):
             detail = WARN_TEXT
         else:
             wins = r.get("windows") or {}
-            pcts = [w[0] for w in (wins.get("short"), wins.get("weekly"))
+            long_label, long_win = _long_window(wins)
+            pcts = [w[0] for w in (wins.get("short"), long_win)
                     if w is not None]
             dot = level_dot(pcts)
             detail = " ｜ ".join([
                 format_segment("5h", wins.get("short"), now_ms),
-                format_segment("周窗", wins.get("weekly"), now_ms),
+                format_segment(long_label, long_win, now_ms),
             ])
         lines.append("%s %s" % (dot, title))
         lines.append("　 " + detail)
@@ -594,11 +625,11 @@ def render_card(report, now_ms=None):
     entries = []
     for r in report:
         wins = r.get("windows") or {}
-        pcts = [w[0] for w in (wins.get("short"), wins.get("weekly"))
+        long_label, long_win = _long_window(wins)
+        pcts = [w[0] for w in (wins.get("short"), long_win)
                 if w is not None]
         windows = []
-        for label, key in (("5h", "short"), ("周窗", "weekly")):
-            win = wins.get(key)
+        for label, win in (("5h", wins.get("short")), (long_label, long_win)):
             if win is None:
                 continue
             windows.append({

@@ -1,0 +1,32 @@
+{
+  "usage": {
+    "limit": "100",
+    "remaining": "100",
+    "resetTime": "2026-09-28T00:00:00.000Z"
+  },
+  "limits": [
+    {
+      "window": { "duration": 300, "timeUnit": "TIME_UNIT_MINUTE" },
+      "detail": {
+        "used": "99",
+        "limit": "100",
+        "remaining": "1",
+        "resetTime": "2026-09-20T18:13:00.000Z"
+      }
+    }
+  ],
+  "usages": {
+    "limit_5h": {
+      "used_ratio": 0.1444,
+      "reset_time": "2026-09-20T18:13:00.000Z"
+    },
+    "limit_month_total": {
+      "used_ratio": 0.6686,
+      "reset_time": "2026-10-13T19:09:26.000Z"
+    },
+    "limit_month_code": {
+      "used_ratio": 0.9876,
+      "reset_time": "2026-10-13T19:09:26.000Z"
+    }
+  }
+}

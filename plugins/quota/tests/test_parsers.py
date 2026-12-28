@@ -146,6 +146,12 @@ class TestParseKimiUsages(unittest.TestCase):
         self.assertEqual(wins["short"], (28, "2026-09-20T18:13:00.000Z"))
         self.assertEqual(wins["weekly"], (39, "2026-09-28T00:00:00.000Z"))
 
+    def test_monthly_ratio_pools_preferred_over_legacy_counts(self):
+        wins = quota.parse_kimi_usages(load_fixture("kimi_monthly_usages.json"))
+        self.assertEqual(wins["short"], (14, "2026-09-20T18:13:00.000Z"))
+        self.assertEqual(wins["monthly"], (67, "2026-10-13T19:09:26.000Z"))
+        self.assertNotIn("weekly", wins)
+
     def test_duration_10080_entry_not_short(self):
         # 周窗条目（duration=10080 且 MINUTE）不得混入 5h 短窗
         body = {
@@ -284,6 +290,15 @@ class TestRenderReport(unittest.TestCase):
         self.assertIn("5h 12% ↻3h20m", out)
         self.assertIn("周窗 45% ↻2d2h", out)
         self.assertIn("｜", out)
+
+    def test_monthly_window_replaces_weekly_label(self):
+        out = quota.render_report([
+            make_result(["kimi"], windows={"short": (14, iso_at(200)),
+                                           "monthly": (67, iso_at(3000))}),
+        ], NOW_MS)
+        self.assertIn("5h 14% ↻3h20m", out)
+        self.assertIn("月窗 67% ↻2d2h", out)
+        self.assertNotIn("周窗", out)
 
     def test_status_dot_uses_max_pct(self):
         out = quota.render_report([
@@ -496,6 +511,15 @@ class TestRenderCard(unittest.TestCase):
         self.assertEqual(card["entries"][0]["windows"][0]["percent"], 100)
         self.assertEqual(card["entries"][1]["windows"][0]["percent"], 0)
 
+    def test_monthly_window_card_label(self):
+        card = quota.render_card([
+            make_result(["kimi"], windows={"short": (14, iso_at(200)),
+                                           "monthly": (67, iso_at(3000))}),
+        ], NOW_MS)
+        windows = card["entries"][0]["windows"]
+        self.assertEqual([w["label"] for w in windows], ["5h", "月窗"])
+        self.assertEqual(windows[1]["percent"], 67)
+
     def test_level_thresholds_match_level_dot(self):
         """阈值沿用 level_dot：<60 ok / 60-85 warn / ≥85 danger / 无数据 warn。"""
         def level_for(windows):
@@ -574,7 +598,7 @@ class TestMainCardChannel(unittest.TestCase):
                 os.remove(os.path.join(root, f))
             os.rmdir(root)
 
-    def _run_main(self, card_path):
+    def _run_main(self, card_path, fixture_name="kimi_usages.json"):
         """进程内跑 quota.main()：fixture 假 DB + mock fetch（hermetic，零网络）。返回 (rc, stdout)。"""
         env = dict(os.environ)
         env["HOME"] = self.tmp
@@ -583,7 +607,7 @@ class TestMainCardChannel(unittest.TestCase):
             env["BUDDY_OUTPUT_CARD"] = card_path
         fake_out = io.StringIO()
         with mock.patch.object(quota, "fetch_quota_body",
-                               return_value=load_fixture("kimi_usages.json")), \
+                               return_value=load_fixture(fixture_name)), \
              mock.patch.dict(os.environ, env, clear=True), \
              mock.patch.object(sys, "stdin", _FakeStdin()), \
              mock.patch.object(sys, "stdout", fake_out):
@@ -613,6 +637,19 @@ class TestMainCardChannel(unittest.TestCase):
         self.assertNotIn("Bearer", raw)
         # stdout 恒有兜底文本（人类可读报告）
         self.assertIn("套餐限额", stdout)
+
+    def test_main_monthly_pool_reaches_text_and_card(self):
+        card_path = os.path.join(self.tmp, "monthly.card.json")
+        rc, stdout = self._run_main(card_path, "kimi_monthly_usages.json")
+        self.assertEqual(rc, 0)
+        self.assertIn("5h 14%", stdout)
+        self.assertIn("月窗 67%", stdout)
+        self.assertNotIn("周窗", stdout)
+        with io.open(card_path, encoding="utf-8") as f:
+            card = json.load(f)
+        windows = card["entries"][0]["windows"]
+        self.assertEqual([w["label"] for w in windows], ["5h", "月窗"])
+        self.assertEqual([w["percent"] for w in windows], [14, 67])
 
     def test_main_no_env_no_file_written(self):
         rc, stdout = self._run_main(None)

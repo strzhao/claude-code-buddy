@@ -1,6 +1,6 @@
 cask "claude-code-buddy" do
   version "0.48.1"
-  sha256 "c8395ac88fdca04205bcef6395c46eb69fab1919277c799fbfa9daf5b89b68ee"
+  sha256 "5b9a0bb15a728e5eeb7874c73c4c81a7d5a9a27eb6190937af594a14d97e801c"
 
   url "https://github.com/strzhao/claude-code-buddy/releases/download/v#{version}/ClaudeCodeBuddy-v#{version}.zip"
   name "Claude Code Buddy"

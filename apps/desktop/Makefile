@@ -108,3 +108,6 @@ release: fix-plugin-perms
 
 bundle: release
 	@bash Scripts/bundle.sh
+
+notarize: bundle
+	@bash Scripts/notarize-bundle.sh ClaudeCodeBuddy.app

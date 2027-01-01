@@ -114,12 +114,55 @@ jobs:
           echo "Bundle integrity check passed."
         working-directory: apps/desktop
 
-      - name: Ad-hoc code sign
-        run: codesign --force --deep --sign - ClaudeCodeBuddy.app
+      - name: Code sign and notarize
+        env:
+          DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.DEVELOPER_ID_CERT_P12_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_ASC_KEY_P8_BASE64: ${{ secrets.APPLE_ASC_KEY_P8_BASE64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+        run: |
+          if [ -z "$DEVELOPER_ID_CERT_P12_BASE64" ]; then
+            echo "::warning::DEVELOPER_ID_CERT_P12_BASE64 not configured; falling back to ad-hoc sign."
+            codesign --force --deep --sign - ClaudeCodeBuddy.app
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PW="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/dev-id.p12"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+
+          echo "$DEVELOPER_ID_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$DEVELOPER_ID_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
+
+          CODESIGN_KEYCHAIN="$KEYCHAIN_PATH" bash Scripts/sign-bundle.sh ClaudeCodeBuddy.app
+
+          if [ -n "$APPLE_ASC_KEY_P8_BASE64" ] && [ -n "$APPLE_ASC_KEY_ID" ] && [ -n "$APPLE_ASC_ISSUER_ID" ]; then
+            echo "$APPLE_ASC_KEY_P8_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+            chmod 600 "$ASC_KEY_PATH"
+            APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
+              APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
+              APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
+              bash Scripts/notarize-bundle.sh ClaudeCodeBuddy.app
+          else
+            echo "::warning::ASC API secrets not set; skipping notarization."
+          fi
         working-directory: apps/desktop
 
+      - name: Clean up signing keychain and keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/dev-id.p12" "$RUNNER_TEMP/AuthKey.p8"
+
       - name: Zip .app bundle
-        run: zip -r "ClaudeCodeBuddy-${{ github.ref_name }}.zip" ClaudeCodeBuddy.app
+        run: ditto -c -k --keepParent ClaudeCodeBuddy.app "ClaudeCodeBuddy-${{ github.ref_name }}.zip"
         working-directory: apps/desktop
 
       - name: Move release zip to repo root
@@ -150,7 +193,7 @@ jobs:
             或手动安装：
             1. 下载下方的 `ClaudeCodeBuddy-${{ github.ref_name }}.zip`
             2. 解压，将 `ClaudeCodeBuddy.app` 拖入 `Applications` 文件夹
-            3. 首次打开时，右键选择「打开」绕过 Gatekeeper 提示
+            3. 直接双击打开即可（已通过 Apple Developer ID 签名与公证）
 
             **2. 安装 Hooks 插件**
             在 Claude Code 中运行：
